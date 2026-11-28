@@ -9,8 +9,9 @@ import { useI18n } from "vue-i18n";
 import { useConversationStore } from "@/addons/conversation/store/conversation";
 import { readSettlement } from "@/addons/conversation/api/settlement";
 import type { MountProps } from "@/chat-react/mount";
+import type { ModelChoice } from "../api/types";
 
-const props = defineProps<{ id?: string }>();
+const props = defineProps<{ id?: string; initialModel?: ModelChoice }>();
 const el = ref<HTMLElement | null>(null);
 const router = useRouter();
 const store = useConversationStore();
@@ -20,6 +21,7 @@ let disposed = false;
 
 const chatProps = (): MountProps => ({
   conversationId: props.id,
+  initialModel: props.initialModel,
   t: (key, named) => t(key, named ?? {}),
   locale: locale.value === "en" ? "en-US" : "zh-CN",
   navigate: (path) => void router.push(path),

@@ -69,6 +69,7 @@ export type Translate = (key: string, named?: Record<string, unknown>) => string
 export interface ChatSuggestion { title: string; label: string; prompt: string }
 export interface ChatProps {
   conversationId?: string;
+  initialModel?: ModelChoice;
   t: Translate;
   locale?: ConversationLocale;
   navigate(path: string): void;
@@ -92,7 +93,7 @@ export function ChatApp(props: ChatProps) {
   const locale = props.locale ?? "zh-CN";
   const t = useMemo(() => withIslandStrings(props.t, props.strings), [props.t, props.strings]);
   const report = useMemo(() => (error: Error) => toast.error(error.name === "ZodError" ? t("chatReact.badUpdate") : modelErrorMessage(error, t)), [t]);
-  const selectedSettings = useSettings(conversationId, t);
+  const selectedSettings = useSettings(conversationId, t, props.initialModel);
   const profileScope = `${conversationId ?? "new"}:${selectedSettings.backend}:${selectedSettings.model?.providerId}:${selectedSettings.model?.model}`;
   const preference = useModelPreference(profileScope, selectedSettings.backend ?? "", selectedSettings.model?.providerId, selectedSettings.model?.model ?? "");
   const resolved = preference.selection;
@@ -1029,7 +1030,7 @@ function coreJob(kind: "image" | "video", t: Translate): DirectMedia {
     properties: { input: { type: "string" }, ...Object.fromEntries(params.map((param) => [param.key, { type: "string", enum: param.values, default: param.default, description: t(`chatGen.param.${param.key}`) }])) } } } };
 }
 
-export function useSettings(conversationId: string | undefined, t: Translate) {
+export function useSettings(conversationId: string | undefined, t: Translate, initialModel?: ModelChoice) {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [backends, setBackends] = useState<ExecutionBackendOption[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
@@ -1066,14 +1067,16 @@ export function useSettings(conversationId: string | undefined, t: Translate) {
       setProviders(p); setBackends(b); setModels(chatModels); setStrategy(policy);
       setGroups(nextGroups);
       if (selectionRevision.current === revision) {
-        setModel(initialChatModel({
+        setModel(initialModel && chatModels.some((entry) => entry.type === "chat" && entry.providerId === initialModel.providerId && entry.model === initialModel.model)
+          ? initialModel
+          : initialChatModel({
           strategy: policy, conversationId, selected: conversation ? conversationModelChoice(conversation) : null,
           explicit: false, backend: nextBackend, models: chatModels.filter((entry) => availabilityOf(entry).state !== "unavailable"),
           allowed: (candidate) => {
             const option = b.find((entry) => entry.id === nextBackend);
             return !!option && executionBackendCompatibility(option, candidate, p).allowed;
           },
-        }));
+          }));
         setBackend(nextBackend);
       }
       setBusy(false);

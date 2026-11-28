@@ -122,6 +122,7 @@ export interface ExecutionBackendOption {
 export interface ToolInvocation { generation?: { kind: "image" | "video"; model: string; providerId: number }; toolId: number; revision: string; arguments: Record<string, string | number | boolean> }
 
 export interface CreateConversationRequest {
+  clientRequestId?: string;
   toolInvocation?: ToolInvocation;
   targetDeviceId?: string;
   mode: ConversationMode;
@@ -160,7 +161,7 @@ export interface CreateConversationRequest {
 }
 
 /** POST /conversation/broadcast. An omitted/empty backend list selects all available backends. */
-export interface BroadcastRequest extends Omit<CreateConversationRequest, "executionBackend"> {
+export interface BroadcastRequest extends Omit<CreateConversationRequest, "executionBackend" | "clientRequestId"> {
   executionBackends?: string[];
   agentId?: number;
   projectId?: number;

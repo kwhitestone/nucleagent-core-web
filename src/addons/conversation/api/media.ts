@@ -15,6 +15,7 @@ export async function listMediaModels(kind: GenerationKind): Promise<MediaModel[
 
 /** UI-IMPL-3: conversationId (0 = new ordinary conversation) writes into that chat; aspect/count only then. */
 export interface CreateGenerationBody {
+  clientRequestId?: string;
   kind: GenerationKind; providerId: number; model: string; prompt: string;
   conversationId?: number; aspect?: string; count?: number;
   /** UI-IMPL-6: video params (registry-declared; server validates). */

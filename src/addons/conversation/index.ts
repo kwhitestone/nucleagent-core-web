@@ -23,7 +23,7 @@ const conversation: PluginModule = {
     id: "conversation",
     version: "0.1.0",
     requires: [{ id: "platform-api" }, { id: "model-catalog" }],
-    routeScopes: ["/chat", "/creation", "/tasks", "/c", "/b", "/agents", "/generate", "/deleted"],
+    routeScopes: ["/chat", "/creation", "/tasks", "/c", "/b", "/agents", "/generate", "/deleted", "/embed"],
   },
   routes: [
     {
@@ -31,6 +31,12 @@ const conversation: PluginModule = {
       name: "chat",
       component: authenticatedRoute(chatView(() => import("./views/Home.vue"))),
       meta: { requiresAuth: true },
+    },
+    {
+      path: "/embed/composer",
+      name: "embed-composer",
+      component: authenticatedRoute(() => import("./views/EmbedComposer.vue")),
+      meta: { requiresAuth: true, embedOnly: true },
     },
     // 创作 merged into 任务: old links and bookmarks land on the task form.
     { path: "/creation", redirect: "/tasks" },
