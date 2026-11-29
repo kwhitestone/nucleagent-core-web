@@ -231,6 +231,10 @@ test("V8 embed styles: bottom-anchored root, 160 floor, menus bounded by --embed
   }
   assert.match(embed, /max-height: calc\(var\(--embed-menu-max, 350px\) - 8px\)/);
   assert.match(embed, /\[data-embed="composer"\] \.mc-composer \{ min-height: 160px;/);
+  // b10: one scroll area per popover; the model list and the tools list take the cap, their frames never scroll.
+  assert.match(embed, /\[data-embed="composer"\] \.mc-model-picker > \.mc-menu \{ overflow: hidden; \}/);
+  assert.match(embed, /\[data-embed="composer"\] \.mc-tools-panel:not\(\[hidden\]\) \{ overflow: hidden; display: flex; flex-direction: column; \}/);
+  assert.match(embed, /\[data-embed="composer"\] \.mc-model-picker \.mc-list, \[data-embed="composer"\] \.mc-tools-panel \.mc-grants \{ flex: 0 1 auto; min-height: 0; \}/);
   for (const rule of embed.split("\n").filter((line) => line.includes("{"))) assert.match(rule, /^\[data-embed="composer"\]/, rule);
   // Standalone /chat rules stay byte-for-byte what they were.
   assert.match(css, /\.mc-menu \{\n  position: absolute;\n  bottom: calc\(100% \+ 8px\);/);
@@ -245,4 +249,33 @@ test("V8 embed styles: bottom-anchored root, 160 floor, menus bounded by --embed
   assert.equal(EN_STRINGS.embedPlaceholder, "Describe the task you want to accomplish…");
   assert.match(readFileSync("src/chat-react/ChatApp.tsx", "utf8"), /placeholder=\{t\(isNew \? "chatReact\.newPlaceholder"|chatReact\.newPlaceholder/);
   assert.match(readFileSync("src/chat-react/mountComposer.tsx", "utf8"), /placeholder=\{t\("chatReact\.embedPlaceholder"\)\}/);
+});
+
+// MUYU-582 b10: the embed model list opens on the selected row without a half-cut row under the search box.
+test("b10 model list: opens scrolled to a row edge with the selected row fully visible (embed only)", async () => {
+  typed = { chat: [DEFAULT, { ...DEFAULT, model: "doubao-seed-evolving" }, ...Array.from({ length: 6 }, (_, i) => ({ ...DEFAULT, model: `m-${i}` }))] };
+  response = backend;
+  const fake = fakeChannel();
+  const proto = window.HTMLElement.prototype;
+  const saved = (["offsetTop", "offsetHeight"] as const).map((key) => [key, Object.getOwnPropertyDescriptor(proto, key)!] as const);
+  const rows = (el: HTMLElement) => [...(el.closest(".mc-list")?.querySelectorAll<HTMLElement>(".mc-menu-item, .mc-menu-label") ?? [])];
+  // jsdom has no layout: list at y=50 in the menu, 40px rows starting 13px into it (a scrollIntoView edge would cut one).
+  Object.defineProperty(proto, "offsetTop", { configurable: true, get(this: HTMLElement) { return this.matches(".mc-list") ? 50 : this.matches(".mc-menu-item, .mc-menu-label") ? 63 + rows(this).indexOf(this) * 40 : 0; } });
+  Object.defineProperty(proto, "offsetHeight", { configurable: true, get(this: HTMLElement) { return this.matches(".mc-menu-item, .mc-menu-label") ? 40 : 0; } });
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    const list = view.container.querySelector<HTMLElement>(".mc-list")!;
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 45 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 2000 });
+    await React.act(async () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-model"]')!.click());
+    await settle();
+    const selected = list.querySelector<HTMLElement>('[aria-selected="true"]')!;
+    const y = selected.offsetTop - 50;
+    assert.ok(y > 45, "selected row starts below the first view, so the list had to scroll");
+    assert.equal((list.scrollTop - 13) % 40, 0, `scrollTop ${list.scrollTop} sits on a row edge`);
+    assert.ok(y >= list.scrollTop && y + 40 <= list.scrollTop + 45 + 40, "selected row is the first full row");
+  } finally {
+    for (const [key, d] of saved) Object.defineProperty(proto, key, d);
+    await view.close();
+  }
 });

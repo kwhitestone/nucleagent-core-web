@@ -736,6 +736,14 @@
 [data-embed="composer"] .mc-model-picker > .mc-menu,
 [data-embed="composer"] .mc-tools-panel { max-height: calc(var(--embed-menu-max, 350px) - 8px); }
 [data-embed="composer"] .mc-grants { max-height: 236px; }
+/* b10: one scroll area per popover; the cap goes to the list, search/heading/executor stay fixed. */
+[data-embed="composer"] .mc-model-picker > .mc-menu { overflow: hidden; }
+[data-embed="composer"] .mc-tools-panel:not([hidden]) { overflow: hidden; display: flex; flex-direction: column; }
+[data-embed="composer"] .mc-model-picker > .mc-menu > *, [data-embed="composer"] .mc-tools-panel > * { flex: none; }
+[data-embed="composer"] .mc-tools-panel > .mc-list-back { align-self: flex-start; }
+[data-embed="composer"] .mc-model-picker .mc-list, [data-embed="composer"] .mc-tools-panel .mc-grants { flex: 0 1 auto; min-height: 0; }
+[data-embed="composer"] .mc-model-picker .mc-engine[open], [data-embed="composer"] .mc-tools-panel .mc-workflow[open] { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+[data-embed="composer"] .mc-add > .mc-menu { overscroll-behavior: contain; }
 [data-embed="composer"] .mc-skill-chips, [data-embed="composer"] .mc-manual-chips, [data-embed="composer"] .mc-grant-detail { max-height: 96px; }
 [data-embed="composer"] .mc-examples { max-height: 160px; }
 /* Original home card is 720×160: the composer keeps that floor, toolbar on its bottom edge. */

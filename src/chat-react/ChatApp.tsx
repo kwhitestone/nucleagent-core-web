@@ -894,7 +894,19 @@ export function ModelMenu(props: { mode?: "image" | "video"; t: Translate; group
     const target = selectedAt >= 0 ? document.getElementById(`${listId}-${selectedAt}`) : null;
     if (scrolledTo.current || !target) return;
     scrolledTo.current = true;
-    target.scrollIntoView?.({ block: "nearest" });
+    const box = list.current;
+    if (!box?.closest("[data-embed]")) { target.scrollIntoView?.({ block: "nearest" }); return; }
+    // Embed (MUYU-582 b10): nearest, then down to a row edge so no half-cut row sits under the search box.
+    // Layout offsets, not rects: the pop-in scale animation is still running here.
+    box.style.paddingBottom = "";
+    const at = (row: HTMLElement) => row.offsetTop - box.offsetTop - box.clientTop;
+    const y = at(target), h = target.offsetHeight;
+    let top = y < box.scrollTop ? y : y + h > box.scrollTop + box.clientHeight ? y + h - box.clientHeight : box.scrollTop;
+    const cut = [...box.querySelectorAll<HTMLElement>(".mc-menu-item, .mc-menu-label")].find((row) => row !== target && at(row) < top && at(row) + row.offsetHeight > top);
+    if (cut) top = at(cut) + cut.offsetHeight;
+    const room = top - (box.scrollHeight - box.clientHeight);
+    if (room > 0) box.style.paddingBottom = `${room}px`; // the last rows: a little blank space beats a cut first row
+    box.scrollTop = top;
   });
   const sections: { key: string; kind: string; title: string; rows: (Option | null)[] }[] = [];
   let remaining = Math.max(limit, active + 1);
