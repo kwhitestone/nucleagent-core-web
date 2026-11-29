@@ -35,8 +35,9 @@ const conversation: PluginModule = {
     {
       path: "/embed/composer",
       name: "embed-composer",
-      component: authenticatedRoute(() => import("./views/EmbedComposer.vue")),
-      meta: { requiresAuth: true, embedOnly: true },
+      // No requiresAuth: the host delivers the credential over the protocol; top-level opens only show "unavailable".
+      component: () => import("./views/EmbedComposer.vue"),
+      meta: { embedOnly: true },
     },
     // 创作 merged into 任务: old links and bookmarks land on the task form.
     { path: "/creation", redirect: "/tasks" },

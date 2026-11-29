@@ -12,7 +12,9 @@ import modelCatalog from "./addons/model-catalog";
 import platformApi from "./addons/platform-api";
 import App from "./App.vue";
 import { installEmbedHostHandshake } from "./composables/useEmbedHostHandshake";
+import { installEmbedComposerProtocol } from "./composables/embedComposerProtocol";
 import i18n from "./i18n";
+import { configValue } from "./runtimeConfig";
 import router, { coreRoutes } from "./router";
 import "./styles/aurora.css";
 import "./styles/global.css";
@@ -34,6 +36,36 @@ installEmbedHostHandshake(undefined, async (request, signal) => {
     generate: (body) => media.createGeneration(body as unknown as import("./addons/conversation/api/media").CreateGenerationBody),
     push: (to) => router.push(to),
   }, request, signal);
+});
+
+// MUYU-582 V7: `#/embed/composer` protocol; same early-registration reason as above.
+installEmbedComposerProtocol(configValue("VITE_EMBED_HOST_ORIGINS"), {
+  chatModels: async () => {
+    await startup;
+    const { listTypedModels } = await import("./contracts/model-catalog");
+    return listTypedModels("chat", { includeUnavailable: false });
+  },
+  mediaModels: async (kind) => {
+    await startup;
+    return (await import("./addons/conversation/api/media")).listMediaModels(kind);
+  },
+  create: async (request) => {
+    await startup;
+    const { conversationBody, mediaBody } = await import("./composables/embedComposerProtocol");
+    if (request.generation) {
+      const [media, registry] = await Promise.all([import("./addons/conversation/api/media"), import("./addons/conversation/registry")]);
+      const params = registry.requestParams(request.generation, registry.defaultParams(request.generation));
+      return Number((await media.createGeneration(mediaBody(request, params))).conversationId);
+    }
+    const { useConversationStore } = await import("./addons/conversation/store/conversation");
+    return (await useConversationStore().create(conversationBody(request))).id;
+  },
+  lookup: async (operation, clientRequestId) => {
+    await startup;
+    return (await import("./addons/conversation/api/clientRequest")).lookupClientRequest(operation, clientRequestId);
+  },
+  navigate: (conversationId) => void router.push(`/c/${conversationId}`),
+  storage: sessionStorage,
 });
 
 let app: VueApp | null = null;

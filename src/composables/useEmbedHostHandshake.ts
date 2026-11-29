@@ -112,7 +112,7 @@ const AUTH_HEADERS = { "Content-Type": "application/json", "X-Refresh-Cookie-Onl
  * 把宿主递来的 portal 凭据交给 auth 换会话 JWT。成功返回 JWT，失败返回 null——
  * 失败细节不出函数，避免把响应体（可能含凭据回显）带进调用方的日志或 ack。
  */
-async function exchange(credential: string): Promise<string | null> {
+export async function exchange(credential: string): Promise<string | null> {
   try {
     const response = await fetch(`${authBackendBase()}${CREDENTIAL_PATH}`, {
       method: "POST",

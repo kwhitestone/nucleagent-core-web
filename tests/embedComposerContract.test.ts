@@ -8,11 +8,11 @@ import {
   createEmbedDraftStore,
 } from "../src/composables/embedComposerContract.ts";
 
-test("unverified composer never mounts the business composer or loads the catalogue", () => {
+test("composer view is unavailable at top level or without an allow-listed host, and never mounts ChatHost", () => {
   const view = readFileSync(new URL("../src/addons/conversation/views/EmbedComposer.vue", import.meta.url), "utf8");
-  assert.match(view, /const releaseVerified = false/);
-  assert.match(view, /onMounted\(async \(\) => \{\s*if \(!releaseVerified\) return;/);
-  assert.match(view, /v-if="!releaseVerified"/);
+  assert.match(view, /EMBED_COMPOSER_RELEASED && window\.parent !== window\s*&& allowedHostOrigins\(configValue\("VITE_EMBED_HOST_ORIGINS"\)\)\.size > 0/);
+  assert.match(view, /v-if="!available"/);
+  assert.doesNotMatch(view, /ChatHost/);
 });
 
 test("embed default model is selected only when catalogue confirms it", () => {
