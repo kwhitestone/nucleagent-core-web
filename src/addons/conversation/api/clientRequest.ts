@@ -1,7 +1,7 @@
 import { isCancel } from "axios";
 import { getPlatformRuntime } from "../../../contracts/platform-runtime.ts";
 
-export type ClientRequestStatus = "pending" | "created" | "failed" | "not_found" | "unknown";
+export type ClientRequestStatus = "pending" | "created" | "failed" | "not_found" | "absent" | "unknown";
 export type ClientRequestOperation = "conversation" | "media";
 export interface ClientRequestLookup {
   status: ClientRequestStatus;
@@ -10,14 +10,30 @@ export interface ClientRequestLookup {
   generationId?: number;
   generationIds?: number[];
   errorCode?: string;
+  kind?: "chat" | "image" | "video";
+  /** Ed25519 compact JWS for the caller (st=created|absent); receiptError says why it is missing. */
+  receipt?: string;
+  receiptError?: string;
 }
 
 const positiveID = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;
 
-export async function lookupClientRequest(
-  operation: ClientRequestOperation,
+export function lookupClientRequest(operation: ClientRequestOperation, clientRequestId: string, signal?: AbortSignal): Promise<ClientRequestLookup> {
+  return clientRequestCall(clientRequestId, signal, (runtime) =>
+    runtime.http.get(`/api/v1/addons/conversation/requests/${operation}/${encodeURIComponent(clientRequestId)}`, { signal }), operation);
+}
+
+/** Seal: tombstones the caller's rid when nothing exists (absent + receipt); never creates. */
+export function sealClientRequest(clientRequestId: string, kind: "chat" | "image" | "video", signal?: AbortSignal): Promise<ClientRequestLookup> {
+  return clientRequestCall(clientRequestId, signal, (runtime) =>
+    runtime.http.post(`/api/v1/addons/conversation/requests/${encodeURIComponent(clientRequestId)}/seal`, { kind }, { signal }));
+}
+
+async function clientRequestCall(
   clientRequestId: string,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  call: (runtime: ReturnType<typeof getPlatformRuntime>) => Promise<{ status: number; data?: { code?: number; data?: Record<string, unknown> } }>,
+  operation?: ClientRequestOperation,
 ): Promise<ClientRequestLookup> {
   const runtime = getPlatformRuntime();
   const sessionVersion = runtime.getSessionVersion();
@@ -29,14 +45,17 @@ export async function lookupClientRequest(
   };
   assertSession();
   try {
-    const response = await runtime.http.get(`/api/v1/addons/conversation/requests/${operation}/${encodeURIComponent(clientRequestId)}`, { signal });
+    const response = await call(runtime);
     assertSession();
     if (response.status !== 200 || response.data?.code !== 0) return unknown;
-    const data = response.data?.data;
-    if (!data || data.clientRequestId !== clientRequestId || !["pending", "created", "failed", "not_found", "unknown"].includes(data.status)) return unknown;
-    if (data.status === "created" && !positiveID(operation === "conversation" ? data.conversationId : data.generationId)) return unknown;
+    const data = response.data?.data as Record<string, any> | undefined;
+    if (!data || data.clientRequestId !== clientRequestId || !["pending", "created", "failed", "not_found", "absent", "unknown"].includes(data.status)) return unknown;
+    if (data.status === "created" && !positiveID(operation === "media" ? data.generationId : data.conversationId ?? data.generationId)) return unknown;
     return {
       status: data.status,
+      ...(["chat", "image", "video"].includes(data.kind) ? { kind: data.kind } : {}),
+      ...(typeof data.receipt === "string" && data.receipt ? { receipt: data.receipt } : {}),
+      ...(typeof data.receiptError === "string" && data.receiptError ? { receiptError: data.receiptError } : {}),
       clientRequestId,
       ...(positiveID(data.conversationId) ? { conversationId: data.conversationId } : {}),
       ...(positiveID(data.generationId) ? { generationId: data.generationId } : {}),

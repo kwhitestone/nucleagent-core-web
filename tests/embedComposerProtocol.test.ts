@@ -3,38 +3,45 @@ import test from "node:test";
 
 import {
   EMBED_COMPOSER_RELEASED,
-  conversationBody,
+  EmbedAbortError,
+  EmbedUnknownError,
   embedComposerMessage,
-  mediaBody,
   installEmbedComposerProtocol,
-  type CommitRequest,
+  embedComposerChannel,
+  tokenUserId,
   type EmbedComposerDeps,
+  type Submission,
 } from "../src/composables/embedComposerProtocol.ts";
 import type { ClientRequestLookup } from "../src/addons/conversation/api/clientRequest.ts";
 import * as token from "../src/utils/token.ts";
 
+// MUYU-582 V7 contract v2: Nuc sends intent from the native composer; Nuc creates only after the host commit.
 const HOST = "https://agentia.test";
-const DEFAULT = { providerId: 1, model: "deepseek-v4-1-flash-261017" };
+const RID = "11111111-2222-4333-8444-555555555555";
+const RID2 = "11111111-2222-4333-8444-666666666666";
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
-const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
+const settle = async () => { for (let i = 0; i < 8; i++) await tick(); };
+const jwt = (userId: number) => `h.${Buffer.from(JSON.stringify({ userId })).toString("base64url")}.s`;
 
 type Sent = { type: string; payload: Record<string, unknown> };
 interface Harness {
   deliver(type: string, payload: Record<string, unknown>, origin?: string, source?: unknown): Promise<void>;
   sent: Sent[];
   types(): string[];
-  creates: CommitRequest[];
+  last(type: string): Record<string, unknown> | undefined;
+  runs: string[];
   lookups: string[];
-  routes: number[];
+  seals: string[];
   storage: Map<string, string>;
-  deps: EmbedComposerDeps;
+  submit(over?: Partial<Submission>): { promise: Promise<unknown>; outcome: () => unknown };
 }
 
-async function embedded(run: (h: Harness) => Promise<void>, override: Partial<EmbedComposerDeps> = {}, opts: { configured?: string; storage?: Map<string, string>; topLevel?: boolean } = {}) {
+async function embedded(run: (h: Harness) => Promise<void>, over: { lookup?: EmbedComposerDeps["lookup"]; seal?: EmbedComposerDeps["seal"]; run?: (id: string) => Promise<{ conversationId?: number; generationId?: number }> } = {},
+  opts: { configured?: string; storage?: Map<string, string>; topLevel?: boolean } = {}) {
   const sent: Sent[] = [];
-  const creates: CommitRequest[] = [];
+  const runs: string[] = [];
   const lookups: string[] = [];
-  const routes: number[] = [];
+  const seals: string[] = [];
   const storage = opts.storage ?? new Map<string, string>();
   let listener: ((event: unknown) => void) | undefined;
   const parent = { postMessage: (data: Sent, origin: string) => { assert.equal(origin, HOST); sent.push(data); } };
@@ -49,24 +56,39 @@ async function embedded(run: (h: Harness) => Promise<void>, override: Partial<Em
   Object.defineProperty(globalThis, "window", { configurable: true, value: win });
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
   let n = 0;
+  const created = new Map<string, number>();
   const deps: EmbedComposerDeps = {
-    chatModels: async () => [DEFAULT, { providerId: 9, model: "other" }],
-    mediaModels: async () => [{ providerId: 3, model: "img" }],
-    create: async (request) => { creates.push(request); return 1627; },
-    lookup: async (_operation, id) => { lookups.push(id); return { status: "created", clientRequestId: id, conversationId: 1627 }; },
-    navigate: (id) => void routes.push(id),
-    storage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => void storage.set(key, value) },
-    exchange: async (credential) => credential === "good" ? "jwt" : null,
-    uuid: () => `crid-${++n}`,
-    ...override,
+    lookup: over.lookup ?? (async (_operation, id) => {
+      lookups.push(id);
+      const cid = created.get(id);
+      return cid ? { status: "created", clientRequestId: id, conversationId: cid, kind: "chat", receipt: `receipt-created-${id}` } : { status: "not_found", clientRequestId: id };
+    }),
+    seal: over.seal ?? (async (id, kind) => { seals.push(`${id}:${kind}`); return { status: "absent", clientRequestId: id, kind, receipt: `receipt-absent-${id}` }; }),
+    storage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => void storage.set(key, value), removeItem: (key) => void storage.delete(key) },
+    exchange: async (credential) => credential === "good" ? jwt(7) : null,
+    uuid: () => (++n === 1 ? RID : RID2),
   };
   const uninstall = installEmbedComposerProtocol(opts.configured ?? HOST, deps);
   const deliver = async (type: string, payload: Record<string, unknown>, origin = HOST, source: unknown = parent) => {
     listener?.({ data: { type: `nucleagent:embed-${type}`, payload: { version: 1, slot: "s1", ...payload } }, origin, source });
     await settle();
   };
+  const submit = (extra: Partial<Submission> = {}) => {
+    let outcome: unknown = "pending";
+    const promise = embedComposerChannel()!.submit({
+      kind: "chat", operation: "conversation", title: "回复OK", counts: { attachments: 1, skills: 2, tools: 0 }, model: { providerId: 1, model: "deepseek-v4-1-flash-261017" },
+      run: over.run ?? (async (id) => { runs.push(id); created.set(id, 1627); return { conversationId: 1627 }; }),
+      ...extra,
+    });
+    promise.then((value) => { outcome = value; }, (error) => { outcome = error; });
+    return { promise, outcome: () => outcome };
+  };
   try {
-    await run({ deliver, sent, types: () => sent.map((m) => m.type.replace("nucleagent:embed-", "")), creates, lookups, routes, storage, deps });
+    await run({
+      deliver, sent, runs, lookups, seals, storage, submit,
+      types: () => sent.map((m) => m.type.replace("nucleagent:embed-", "")),
+      last: (type) => sent.filter((m) => m.type === `nucleagent:embed-${type}`).at(-1)?.payload,
+    });
   } finally {
     uninstall();
     token.clearAccessToken();
@@ -81,13 +103,11 @@ const handshake = async (h: Harness) => {
   await h.deliver("init", { hostOrigin: HOST, requestId: "r0" });
   await h.deliver("credential", { requestId: "r0", ucToken: "good" });
 };
-const commit = (extra: Record<string, unknown> = {}) => ({
-  requestId: "r1", clientRequestId: "crid-1", input: "回复OK", model: DEFAULT, attachmentIds: [], skillIds: [], toolIds: [], ...extra,
-});
+const commit = (extra: Record<string, unknown> = {}) => ({ requestId: RID, clientRequestId: RID, taskId: 501, ...extra });
 
 test("composer is released only behind the protocol gate", () => assert.equal(EMBED_COMPOSER_RELEASED, true));
 
-test("schema is exact: extra keys, wrong version, bad ids are dropped", () => {
+test("schema is exact: host sends no input; extra keys, wrong version, bad ids are dropped", () => {
   const ok = { type: "nucleagent:embed-init", payload: { version: 1, slot: "s", hostOrigin: HOST, requestId: "r" } };
   assert.ok(embedComposerMessage(ok));
   assert.equal(embedComposerMessage({ ...ok, extra: 1 }), null);
@@ -95,24 +115,81 @@ test("schema is exact: extra keys, wrong version, bad ids are dropped", () => {
   assert.equal(embedComposerMessage({ ...ok, payload: { ...ok.payload, ucToken: "x" } }), null);
   assert.equal(embedComposerMessage({ ...ok, payload: { ...ok.payload, slot: "" } }), null);
   assert.equal(embedComposerMessage({ type: "nucleagent:embed-ready", payload: ok.payload }), null);
-  assert.equal(embedComposerMessage({ type: "nucleagent:embed-commit", payload: { ...commit(), version: 1, slot: "s", skillIds: ["x"] } }), null);
-  assert.ok(embedComposerMessage({ type: "nucleagent:embed-commit", payload: { ...commit(), version: 1, slot: "s", skillIds: ["4"] } }));
+  // v0.1.78 host-driven intent is gone: the host may not send intent or input.
+  assert.equal(embedComposerMessage({ type: "nucleagent:embed-intent", payload: { version: 1, slot: "s", requestId: RID, input: "x" } }), null);
+  assert.equal(embedComposerMessage({ type: "nucleagent:embed-commit", payload: { version: 1, slot: "s", ...commit(), input: "x" } }), null);
+  assert.ok(embedComposerMessage({ type: "nucleagent:embed-commit", payload: { version: 1, slot: "s", ...commit() } }));
+  assert.equal(embedComposerMessage({ type: "nucleagent:embed-commit", payload: { version: 1, slot: "s", ...commit({ taskId: 0 }) } }), null);
+  assert.equal(embedComposerMessage({ type: "nucleagent:embed-commit", payload: { version: 1, slot: "s", ...commit({ clientRequestId: "short" }) } }), null);
+  assert.ok(embedComposerMessage({ type: "nucleagent:embed-resolve", payload: { version: 1, slot: "s", requestId: RID, clientRequestId: RID, seal: false } }));
+  assert.equal(embedComposerMessage({ type: "nucleagent:embed-resolve", payload: { version: 1, slot: "s", requestId: RID, clientRequestId: RID } }), null);
+  assert.ok(embedComposerMessage({ type: "nucleagent:embed-abort", payload: { version: 1, slot: "s", requestId: RID, clientRequestId: RID, reason: "ENGINE_REJECTED" } }));
+  assert.ok(embedComposerMessage({ type: "nucleagent:embed-viewport", payload: { version: 1, slot: "s", layout: "expanded", maxMenuHeight: 300 } }));
+  assert.equal(embedComposerMessage({ type: "nucleagent:embed-viewport", payload: { version: 1, slot: "s", layout: "expanded", maxMenuHeight: 9000 } }), null);
 });
 
-test("full sequence: default model, clientRequestId generated before commit and passed to create", async () => {
+test("intent from the native composer; create only after commit; result carries the receipt", async () => {
   await embedded(async (h) => {
     await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "回复OK" });
-    const ack = h.sent.at(-1)!;
-    assert.deepEqual(ack.payload, { version: 1, slot: "s1", requestId: "r1", accepted: true, clientRequestId: "crid-1", model: DEFAULT });
+    assert.deepEqual(h.last("ready")!.capabilities, { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true });
+    const send = h.submit();
+    await settle();
+    assert.deepEqual(h.last("intent"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, title: "回复OK", kind: "chat",
+      counts: { attachments: 1, skills: 2, tools: 0 }, model: { providerId: 1, model: "deepseek-v4-1-flash-261017" } });
+    assert.deepEqual(h.runs, [], "no commit → no create");
+    assert.equal(embedComposerChannel()!.state.awaiting, true);
     await h.deliver("commit", commit());
-    assert.deepEqual(h.types(), ["ready", "credential-ack", "intent-ack", "commit-accepted", "result"]);
-    assert.deepEqual(h.creates, [{ clientRequestId: "crid-1", input: "回复OK", model: DEFAULT, attachmentIds: [], skillIds: [], toolIds: [] }]);
-    assert.deepEqual(h.sent.at(-1)!.payload, { version: 1, slot: "s1", requestId: "r1", clientRequestId: "crid-1", status: "created", conversationId: "1627" });
-    assert.deepEqual(h.routes, [1627]);
-    assert.equal(token.getAccessToken(), "jwt");
-    assert.match([...h.storage.keys()][0], /^nucleagent:embed-request:v7:/);
-    assert.doesNotMatch([...h.storage.values()].join(), /good|jwt/);
+    assert.deepEqual(h.runs, [RID]);
+    assert.deepEqual(h.last("result"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "created", conversationId: "1627", receipt: `receipt-created-${RID}` });
+    assert.deepEqual(await send.promise, { conversationId: 1627 });
+    assert.equal(embedComposerChannel()!.state.awaiting, false);
+    assert.equal(embedComposerChannel()!.state.userId, "7");
+    assert.doesNotMatch([...h.storage.values()].join(), /good|eyJ/, "no credential or JWT persisted");
+  });
+});
+
+test("abort before commit creates nothing, restores sending and keeps the draft (rejects with EmbedAbortError)", async () => {
+  await embedded(async (h) => {
+    await handshake(h);
+    const send = h.submit();
+    await settle();
+    await h.deliver("abort", { requestId: RID, clientRequestId: RID, reason: "ENGINE_REJECTED" });
+    assert.ok(send.outcome() instanceof EmbedAbortError);
+    assert.equal(embedComposerChannel()!.state.awaiting, false);
+    await h.deliver("commit", commit());
+    assert.deepEqual(h.runs, [], "a commit after abort must not create");
+    assert.equal(h.storage.size, 0);
+  });
+});
+
+test("duplicate and concurrent commits create once; later commits only look up", async () => {
+  await embedded(async (h) => {
+    await handshake(h);
+    h.submit();
+    await settle();
+    await Promise.all([h.deliver("commit", commit()), h.deliver("commit", commit()), h.deliver("commit", commit())]);
+    await h.deliver("commit", commit());
+    assert.deepEqual(h.runs, [RID]);
+    assert.equal(h.types().filter((type) => type === "result").length, 2, "first result + one lookup-only replay");
+  });
+});
+
+test("commit with a mismatched clientRequestId, wrong slot, or before credential-ack is ignored", async () => {
+  await embedded(async (h) => {
+    await h.deliver("init", { hostOrigin: HOST, requestId: "r0" });
+    await h.deliver("commit", commit());
+    await h.deliver("credential", { requestId: "r0", ucToken: "good" });
+    h.submit();
+    await settle();
+    await h.deliver("commit", commit({ clientRequestId: RID2 }));
+    await h.deliver("commit", { ...commit(), slot: "other" });
+    assert.deepEqual(h.runs, []);
+  });
+  await embedded(async (h) => {
+    await h.deliver("init", { hostOrigin: HOST, requestId: "r0" });
+    await h.deliver("credential", { requestId: "r0", ucToken: "bad" });
+    assert.deepEqual(h.types(), ["ready"], "rejected credential gets no ack");
+    await assert.rejects(h.submit().promise, EmbedAbortError);
   });
 });
 
@@ -127,140 +204,121 @@ test("wrong origin, wrong source and top-level window are ignored", async () => 
   await embedded(async (h) => { await h.deliver("init", { hostOrigin: HOST, requestId: "r0" }); assert.deepEqual(h.sent, []); }, {}, { topLevel: true });
 });
 
-test("slot mismatch is dropped", async () => {
+test("unknown create outcome: never resent; reported unknown; resolve only looks up and later reports created", async () => {
+  let state: ClientRequestLookup["status"] = "pending";
+  const lookups: string[] = [];
+  let runs = 0;
   await embedded(async (h) => {
     await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "x", slot: "other" });
-    await h.deliver("commit", { ...commit(), slot: "other" });
-    assert.deepEqual(h.types(), ["ready", "credential-ack"]);
-    assert.equal(h.creates.length, 0);
-  });
-});
-
-test("no credential-ack → intent and commit rejected", async () => {
-  await embedded(async (h) => {
-    await h.deliver("init", { hostOrigin: HOST, requestId: "r0" });
-    await h.deliver("credential", { requestId: "r0", ucToken: "bad" });
-    await h.deliver("intent", { requestId: "r1", input: "x" });
-    await h.deliver("commit", commit());
-    assert.deepEqual(h.types(), ["ready"]);
-    assert.equal(h.creates.length, 0);
-  });
-});
-
-test("commit without our intent-ack or with a foreign clientRequestId is ignored", async () => {
-  await embedded(async (h) => {
-    await handshake(h);
-    await h.deliver("commit", commit());
-    await h.deliver("intent", { requestId: "r1", input: "x" });
-    await h.deliver("commit", commit({ clientRequestId: "host-made" }));
-    assert.equal(h.creates.length, 0);
-  });
-});
-
-test("same requestId committed twice (sequential and concurrent) creates once", async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const h0: CommitRequest[] = [];
-  await embedded(async (h) => {
-    await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "x" });
-    await h.deliver("commit", commit());
-    await h.deliver("commit", commit());
-    release();
+    const send = h.submit();
     await settle();
     await h.deliver("commit", commit());
-    assert.equal(h0.length, 1);
-    assert.deepEqual(h.types().filter((t) => t === "result").length, 2);
-  }, { create: async (request) => { await gate; h0.push(request); return 1627; } });
-});
-
-test("unknown outcome goes to lookup with the same id and never re-creates", async () => {
-  const lookups: ClientRequestLookup["status"][] = ["unknown", "pending", "created"];
-  let creates = 0;
-  const h1: string[] = [];
-  await embedded(async (h) => {
-    await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "x" });
+    assert.equal(runs, 1);
+    assert.deepEqual(h.last("failure"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "unknown", code: "PENDING" });
+    assert.ok(send.outcome() instanceof EmbedUnknownError);
+    assert.equal(embedComposerChannel()!.state.awaiting, true, "locked until resolved");
+    await assert.rejects(h.submit().promise, EmbedUnknownError, "no new send while unknown");
     await h.deliver("commit", commit());
-    assert.deepEqual(h.sent.at(-1)!.payload.status, "unknown");
-    await h.deliver("commit", commit());
-    assert.deepEqual(h.sent.at(-1)!.payload.status, "pending");
-    await h.deliver("commit", commit());
-    assert.deepEqual(h.sent.at(-1)!.payload.status, "created");
-    assert.equal(creates, 1);
-    assert.deepEqual(h1, ["crid-1", "crid-1", "crid-1"]);
+    await h.deliver("resolve", { requestId: RID, clientRequestId: RID, seal: false });
+    assert.equal(runs, 1, "commit replay and resolve never create");
+    assert.deepEqual(h.last("resolved"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "pending" });
+    state = "created";
+    await h.deliver("resolve", { requestId: RID, clientRequestId: RID, seal: true });
+    assert.deepEqual(h.last("resolved"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "created", conversationId: "1627", receipt: "r" });
+    assert.equal(embedComposerChannel()!.state.awaiting, false);
+    assert.ok(lookups.length >= 3 && lookups.every((id) => id === RID), "same id throughout");
   }, {
-    create: async () => { creates++; throw Object.assign(new Error("timeout"), { response: { status: 504 } }); },
-    lookup: async (_op, id) => { h1.push(id); const status = lookups.shift()!; return { status, clientRequestId: id, ...(status === "created" ? { conversationId: 1627 } : {}) }; },
+    run: async () => { runs++; throw Object.assign(new Error("timeout"), { status: 0 }); },
+    lookup: async (_operation, id) => { lookups.push(id); return state === "created" ? { status: "created", clientRequestId: id, conversationId: 1627, receipt: "r" } : { status: state, clientRequestId: id }; },
   });
 });
 
-test("iframe reload after send: persisted id is reused and only looked up", async () => {
+test("definite 4xx failure seals the rid: failed is sent only with an absent receipt", async () => {
+  await embedded(async (h) => {
+    await handshake(h);
+    const send = h.submit();
+    await settle();
+    await h.deliver("commit", commit());
+    assert.deepEqual(h.seals, [`${RID}:chat`]);
+    assert.deepEqual(h.last("failure"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "failed", code: "model_not_allowed", receipt: `receipt-absent-${RID}` });
+    assert.equal((send.outcome() as { status?: number }).status, 422, "native error surfaces; draft kept");
+  }, { run: async () => { throw Object.assign(new Error("bad"), { status: 422, code: "model_not_allowed" }); } });
+  // Seal could not confirm: unknown, never failed.
+  await embedded(async (h) => {
+    await handshake(h);
+    h.submit();
+    await settle();
+    await h.deliver("commit", commit());
+    assert.equal(h.last("failure")!.status, "unknown");
+  }, { run: async () => { throw Object.assign(new Error("bad"), { status: 400 }); }, seal: async (id) => ({ status: "unknown", clientRequestId: id }) });
+});
+
+test("resolve with seal on an unknown rid writes the tombstone and answers absent + receipt; seal=false never seals", async () => {
+  await embedded(async (h) => {
+    await handshake(h);
+    await h.deliver("resolve", { requestId: RID, clientRequestId: RID, seal: false });
+    assert.deepEqual(h.last("resolved"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "unknown" });
+    assert.deepEqual(h.seals, []);
+    await h.deliver("resolve", { requestId: RID, clientRequestId: RID, seal: true });
+    assert.deepEqual(h.last("resolved"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "absent", receipt: `receipt-absent-${RID}` });
+    assert.deepEqual(h.runs, []);
+  });
+});
+
+test("reload after commit: the persisted request only looks up, never creates", async () => {
   const storage = new Map<string, string>();
   await embedded(async (h) => {
     await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "x" });
+    h.submit();
+    await settle();
     await h.deliver("commit", commit());
-  }, { create: () => new Promise(() => undefined) }, { storage });
+  }, { run: async () => { throw Object.assign(new Error("timeout"), { status: 0 }); }, lookup: async (_o, id) => ({ status: "pending", clientRequestId: id }) }, { storage });
+  let runs = 0;
   await embedded(async (h) => {
     await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "x" });
-    assert.equal(h.sent.at(-1)!.payload.clientRequestId, "crid-1");
     await h.deliver("commit", commit());
-    assert.equal(h.creates.length, 0);
-    assert.deepEqual(h.lookups, ["crid-1"]);
-    assert.equal(h.sent.at(-1)!.type, "nucleagent:embed-result");
+    assert.equal(runs, 0);
+    assert.equal(h.last("result")!.conversationId, "1627");
+  }, { run: async () => { runs++; return { conversationId: 9 }; }, lookup: async (_o, id) => ({ status: "created", clientRequestId: id, conversationId: 1627 }) }, { storage });
+});
+
+test("reload before commit: the draft is gone, so commit seals and reports failed (nothing was sent)", async () => {
+  const storage = new Map<string, string>();
+  await embedded(async (h) => { await handshake(h); h.submit(); await settle(); }, {}, { storage });
+  await embedded(async (h) => {
+    await handshake(h);
+    await h.deliver("commit", commit());
+    assert.deepEqual(h.runs, []);
+    assert.deepEqual(h.seals, [`${RID}:chat`]);
+    assert.equal(h.last("failure")!.code, "DRAFT_LOST");
+    assert.equal(h.last("failure")!.status, "failed");
   }, {}, { storage });
 });
 
-test("definite 4xx is a failed result; 409 conflict is not retried", async () => {
-  let conflicts = 0;
+test("slot change resets authentication and pending sends", async () => {
   await embedded(async (h) => {
     await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "x" });
-    await h.deliver("commit", commit());
-    await h.deliver("commit", commit());
-    assert.deepEqual(h.sent.at(-1)!.payload, { version: 1, slot: "s1", requestId: "r1", clientRequestId: "crid-1", status: "failed", code: "client_request_conflict" });
-    assert.equal(conflicts, 1);
-    assert.deepEqual(h.lookups, []);
-  }, { create: async () => { conflicts++; throw { response: { status: 409, data: { code: "client_request_conflict" } } }; } });
-});
-
-test("default model missing from catalogue fails without substitution", async () => {
-  await embedded(async (h) => {
-    await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "x" });
-    assert.deepEqual(h.sent.at(-1)!.payload, { version: 1, slot: "s1", requestId: "r1", status: "failed", code: "MODEL_UNAVAILABLE" });
-    assert.equal(h.storage.size, 0);
-  }, { chatModels: async () => [{ providerId: 9, model: "other" }] });
-});
-
-test("explicit model wins; media commit passes generation through", async () => {
-  await embedded(async (h) => {
-    await handshake(h);
-    await h.deliver("intent", { requestId: "r1", input: "x", model: { providerId: 9, model: "other" } });
-    assert.deepEqual(h.sent.at(-1)!.payload.model, { providerId: 9, model: "other" });
-    await h.deliver("intent", { requestId: "r2", input: "cat", generation: "image" });
-    assert.deepEqual(h.sent.at(-1)!.payload.model, { providerId: 3, model: "img" });
-    await h.deliver("commit", commit({ requestId: "r2", clientRequestId: "crid-2", input: "cat", generation: "image", model: { providerId: 3, model: "img" } }));
-    assert.deepEqual(h.creates[0], { clientRequestId: "crid-2", input: "cat", generation: "image", model: { providerId: 3, model: "img" }, attachmentIds: [], skillIds: [], toolIds: [] });
+    const send = h.submit();
+    await settle();
+    await h.deliver("init", { hostOrigin: HOST, requestId: "r1", slot: "s2" });
+    assert.ok(send.outcome() instanceof EmbedAbortError);
+    assert.equal(embedComposerChannel()!.state.authenticated, false);
   });
 });
 
-test("re-init with a new slot drops the session (credential required again)", async () => {
+test("media submissions report operation media and kind image", async () => {
   await embedded(async (h) => {
     await handshake(h);
-    await h.deliver("init", { hostOrigin: HOST, requestId: "r9", slot: "s2" });
-    await h.deliver("intent", { requestId: "r1", input: "x", slot: "s2" });
-    assert.deepEqual(h.types(), ["ready", "credential-ack", "ready"]);
-  });
+    h.submit({ kind: "image", operation: "media", run: async () => ({ generationId: 44, conversationId: 12 }) });
+    await settle();
+    assert.equal(h.last("intent")!.kind, "image");
+    await h.deliver("commit", commit());
+    assert.equal(h.last("result")!.generationId, "44");
+  }, { lookup: async (_o, id) => ({ status: "created", clientRequestId: id, generationId: 44, conversationId: 12, receipt: "m" }) });
 });
 
-test("clientRequestId is passed through to conversation and media create bodies", () => {
-  const base = { clientRequestId: "c", input: "hi", model: DEFAULT, attachmentIds: [], skillIds: [], toolIds: [] };
-  assert.deepEqual(conversationBody(base), { clientRequestId: "c", mode: "a2a_agent", input: "hi", providerId: 1, model: DEFAULT.model });
-  assert.deepEqual(conversationBody({ ...base, attachmentIds: ["f"], skillIds: [4], toolIds: [5] }).attachments, [{ fileId: "f" }]);
-  assert.deepEqual(mediaBody({ ...base, generation: "image", model: { providerId: 3, model: "img" } }, { aspect: "1:1" }),
-    { clientRequestId: "c", kind: "image", providerId: 3, model: "img", prompt: "hi", conversationId: 0, aspect: "1:1" });
+test("tokenUserId reads only a positive userId claim", () => {
+  assert.equal(tokenUserId(jwt(7)), "7");
+  assert.equal(tokenUserId("x"), null);
+  assert.equal(tokenUserId(jwt(0)), null);
 });

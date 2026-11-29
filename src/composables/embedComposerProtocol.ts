@@ -1,76 +1,75 @@
 /**
- * MUYU-582 V7 `#/embed/composer` host protocol (WD/design/v7/NUC-CONTRACT.md):
- * init → ready → credential → credential-ack → intent → intent-ack → commit → commit-accepted → result|failure.
+ * MUYU-582 V7 `#/embed/composer` host protocol, contract v2 (WD/design/v7/NUC-CONTRACT.md):
+ *
+ *   host → Nuc: init, credential, commit, abort, resolve, viewport, focus
+ *   Nuc → host: ready, credential-ack, intent, result, failure, resolved, layout, model
+ *
+ * The native Composer runs inside the iframe; on send Nuc posts `intent` and creates nothing until
+ * the host answers `commit` (after its engine task exists) echoing requestId + clientRequestId.
+ * `abort` before commit keeps the draft. A committed request is never created twice: a repeated
+ * commit, an unknown outcome or a reload only looks up. `resolve` is lookup-only, or seal (tombstone)
+ * when asked; `failed` is reported only for a sealed request (absent receipt), otherwise `unknown`.
  *
  * Separate from the legacy `agentia:embed-*` handshake (useEmbedHostHandshake), which stays unchanged;
  * it reuses that module's exact-origin parsing and portal credential exchange.
  * Malformed, wrong-origin, wrong-source, wrong-slot and unauthenticated messages are dropped silently.
- *
- * Deviation agreed for Agentia alignment (D6): intent-ack additionally carries the Nuc-generated
- * `clientRequestId` and resolved `model`; the host must echo both in commit.
  */
 import { allowedHostOrigins, exchange } from "./useEmbedHostHandshake.ts";
-import { EMBED_DEFAULT_MODEL } from "./embedComposerContract.ts";
-import { setAccessToken } from "../utils/token.ts";
+import { clearAccessToken, getAccessToken, setAccessToken } from "../utils/token.ts";
 import { emitSessionChange } from "../contracts/platform-runtime.ts";
 import type { ClientRequestLookup, ClientRequestOperation } from "../addons/conversation/api/clientRequest.ts";
 
 /** Flip only after the protocol tests pass (contract gate). */
 export const EMBED_COMPOSER_RELEASED = true;
-export const EMBED_COMPOSER_HASH = "#/embed/composer";
 
+export type Kind = "chat" | "image" | "video";
 type Model = { providerId: number; model: string };
-type Generation = "image" | "video";
-export interface CommitRequest {
-  clientRequestId: string; input: string; generation?: Generation; model: Model;
-  attachmentIds: string[]; skillIds: number[]; toolIds: number[];
+type Created = { conversationId?: number; generationId?: number };
+export interface Submission {
+  kind: Kind;
+  operation: ClientRequestOperation;
+  title: string;
+  counts: { attachments: number; skills: number; tools: number };
+  model: Model;
+  /** Creates with the native body plus clientRequestId; throws the transport error unchanged. */
+  run(clientRequestId: string): Promise<Created>;
 }
 export interface EmbedComposerDeps {
-  /** Chat catalogue (null/throw = unavailable). */
-  chatModels(): Promise<Model[] | null>;
-  mediaModels(kind: Generation): Promise<Model[]>;
-  /** Returns the created conversation id. Throws the transport error unchanged. */
-  create(request: CommitRequest): Promise<number>;
   lookup(operation: ClientRequestOperation, clientRequestId: string): Promise<ClientRequestLookup>;
-  navigate(conversationId: number): void;
-  storage: Pick<Storage, "getItem" | "setItem">;
+  seal(clientRequestId: string, kind: Kind): Promise<ClientRequestLookup>;
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   exchange?: (credential: string) => Promise<string | null>;
   uuid?: () => string;
 }
+export interface ChannelState { authenticated: boolean; hostOrigin: string | null; slot: string | null; userId: string | null; awaiting: boolean }
 
-/** Commit → existing create bodies; clientRequestId always present, optional lists omitted when empty. */
-export function conversationBody({ clientRequestId, input, model, attachmentIds, skillIds, toolIds }: CommitRequest) {
-  return {
-    clientRequestId, mode: "a2a_agent" as const, input, ...model,
-    ...(attachmentIds.length ? { attachments: attachmentIds.map((fileId) => ({ fileId })) } : {}),
-    ...(skillIds.length ? { skillIds } : {}),
-    ...(toolIds.length ? { toolIds } : {}),
-  };
+/** Host said no before commit (engine refused): nothing was sent, the draft stays. */
+export class EmbedAbortError extends Error {
+  readonly reason: string;
+  constructor(reason: string) { super(reason); this.reason = reason; this.name = "EmbedAbortError"; }
 }
-export function mediaBody({ clientRequestId, input, generation, model }: CommitRequest, params: Record<string, string | number>) {
-  return { clientRequestId, kind: generation!, ...model, prompt: input, conversationId: 0, ...params };
-}
+/** Outcome unconfirmed: the composer stays locked until the host resolves it; never resent with a new id. */
+export class EmbedUnknownError extends Error { constructor() { super("unknown"); this.name = "EmbedUnknownError"; } }
 
 const MAX_ID = 200;
-const MAX_INPUT = 20000;
 const PREFIX = "nucleagent:embed-";
+const RID = /^[A-Za-z0-9_-]{16,64}$/;
 const KEYS: Record<string, string[]> = {
   init: ["version", "slot", "hostOrigin", "requestId"],
   credential: ["version", "slot", "requestId", "ucToken"],
-  intent: ["version", "slot", "requestId", "input", "generation", "model"],
-  commit: ["version", "slot", "requestId", "clientRequestId", "input", "generation", "model", "attachmentIds", "skillIds", "toolIds"],
+  commit: ["version", "slot", "requestId", "clientRequestId", "taskId"],
+  abort: ["version", "slot", "requestId", "clientRequestId", "reason"],
+  resolve: ["version", "slot", "requestId", "clientRequestId", "seal"],
+  viewport: ["version", "slot", "layout", "maxMenuHeight"],
+  focus: ["version", "slot"],
 };
 
 const plain = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
 const id = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= MAX_ID && value.trim() === value;
-const model = (value: unknown): Model | null =>
-  plain(value) && Object.keys(value).length === 2 && Number.isSafeInteger(value.providerId) && Number(value.providerId) > 0 && id(value.model)
-    ? { providerId: Number(value.providerId), model: value.model as string } : null;
-const sameModel = (a: Model) => (b: Model) => a.providerId === b.providerId && a.model === b.model;
 
-/** Strict parse: exact top-level keys, known type, payload keys within the schema, version 1. */
+/** Strict parse: exact top-level keys, known type, exact payload keys for the type, version 1. */
 export function embedComposerMessage(data: unknown): { kind: string; payload: Record<string, unknown> } | null {
   if (!plain(data) || Object.keys(data).length !== 2 || typeof data.type !== "string" || !plain(data.payload)) return null;
   if (!data.type.startsWith(PREFIX)) return null;
@@ -78,141 +77,190 @@ export function embedComposerMessage(data: unknown): { kind: string; payload: Re
   const payload = data.payload;
   const allowed = KEYS[kind];
   if (!allowed || Object.keys(payload).some((key) => !allowed.includes(key))) return null;
-  if (payload.version !== 1 || !id(payload.slot) || !id(payload.requestId)) return null;
-  if (kind === "init" && (typeof payload.hostOrigin !== "string")) return null;
+  if (payload.version !== 1 || !id(payload.slot)) return null;
+  if (!["viewport", "focus"].includes(kind) && !id(payload.requestId)) return null;
+  if (kind === "init" && typeof payload.hostOrigin !== "string") return null;
   if (kind === "credential" && (typeof payload.ucToken !== "string" || !payload.ucToken)) return null;
-  if (kind === "intent" || kind === "commit") {
-    if (typeof payload.input !== "string" || !payload.input.trim() || [...payload.input].length > MAX_INPUT) return null;
-    if (payload.generation !== undefined && payload.generation !== "image" && payload.generation !== "video") return null;
-    if (payload.model !== undefined && !model(payload.model)) return null;
-  }
-  if (kind === "commit") {
-    if (!id(payload.clientRequestId) || !model(payload.model)) return null;
-    const lists = [payload.attachmentIds, payload.skillIds, payload.toolIds];
-    if (!lists.every((list) => Array.isArray(list) && list.length <= 50 && list.every(id))) return null;
-    if (![payload.skillIds, payload.toolIds].every((list) => (list as string[]).every((v) => /^[1-9][0-9]{0,15}$/.test(v)))) return null;
-  }
+  if (["commit", "abort", "resolve"].includes(kind) && (!RID.test(payload.requestId as string) || !RID.test(String(payload.clientRequestId)))) return null;
+  if (kind === "commit" && !(Number.isSafeInteger(payload.taskId) && Number(payload.taskId) > 0)) return null;
+  if (kind === "abort" && (!id(payload.reason) || !/^[A-Z_]{1,64}$/.test(payload.reason as string))) return null;
+  if (kind === "resolve" && typeof payload.seal !== "boolean") return null;
+  if (kind === "viewport" && (!["inline", "expanded", "fullscreen"].includes(payload.layout as string)
+    || !(Number.isInteger(payload.maxMenuHeight) && Number(payload.maxMenuHeight) >= 120 && Number(payload.maxMenuHeight) <= 900))) return null;
   return { kind, payload };
 }
 
-type Record_ = { clientRequestId: string; model: Model; committed: boolean };
+/** Nuc user id from the in-memory JWT (`userId` claim); drafts are keyed by it. */
+export function tokenUserId(token = getAccessToken()): string | null {
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))) as { userId?: unknown };
+    return Number.isSafeInteger(claims.userId) && Number(claims.userId) > 0 ? String(claims.userId) : null;
+  } catch { return null; }
+}
+
+type Record_ = { clientRequestId: string; kind: Kind; operation: ClientRequestOperation; committed: boolean };
 const recordKey = (origin: string, slot: string, requestId: string) =>
-  `nucleagent:embed-request:v7:${encodeURIComponent(origin)}:${encodeURIComponent(slot)}:${encodeURIComponent(requestId)}`;
+  `nucleagent:embed-request:v8:${encodeURIComponent(origin)}:${encodeURIComponent(slot)}:${encodeURIComponent(requestId)}`;
 
 /** 4xx (except 408/429) is a definite rejection; anything else is an unknown outcome. */
 function definiteFailure(error: unknown): string | null {
-  const response = (error as { response?: { status?: number; data?: { code?: unknown } } })?.response;
-  const status = response?.status ?? 0;
+  const e = error as { status?: number; code?: unknown; response?: { status?: number; data?: { code?: unknown } } };
+  const status = e?.response?.status ?? e?.status ?? 0;
   if (status < 400 || status >= 500 || status === 408 || status === 429) return null;
-  return typeof response?.data?.code === "string" ? response.data.code : `HTTP_${status}`;
+  const code = e?.response?.data?.code ?? e?.code;
+  return typeof code === "string" && code ? code : `HTTP_${status}`;
 }
 
-export function installEmbedComposerProtocol(configured: string | undefined, deps: EmbedComposerDeps): () => void {
-  if (!EMBED_COMPOSER_RELEASED || typeof window === "undefined" || window.parent === window) return () => undefined;
+type Pending = { requestId: string; submission: Submission; resolve(value: Created): void; reject(error: Error): void; running: boolean };
+type HostListener = (kind: "viewport" | "focus", payload: Record<string, unknown>) => void;
+
+/** The iframe-side channel the native composer talks to (one per document). */
+export function createEmbedComposerChannel(configured: string | undefined, deps: EmbedComposerDeps) {
   const allowed = allowedHostOrigins(configured);
-  if (!allowed.size) return () => undefined;
   const swap = deps.exchange ?? exchange;
   const uuid = deps.uuid ?? (() => crypto.randomUUID());
-
-  let slot: string | null = null;
-  let hostOrigin: string | null = null;
-  let authenticated = false;
+  const state: ChannelState = { authenticated: false, hostOrigin: null, slot: null, userId: null, awaiting: false };
+  const listeners = new Set<() => void>();
+  const hostListeners = new Set<HostListener>();
   let generation = 0;
-  let disposed = false;
-  // requestId → last terminal/accepted reply, so a repeated commit never creates twice.
-  const replies = new Map<string, { type: string; payload: Record<string, unknown> }>();
-  const inFlight = new Set<string>();
+  let pending: Pending | null = null;
+  // requestIds whose outcome is unknown: sending stays locked until resolve/commit settles them.
+  const unsettled = new Set<string>();
 
-  const reply = (type: string, payload: Record<string, unknown>) => {
-    if (!hostOrigin || !slot) return;
-    window.parent.postMessage({ type: PREFIX + type, payload: { version: 1, slot, ...payload } }, hostOrigin);
+  const changed = () => { state.awaiting = !!pending || unsettled.size > 0; for (const listener of [...listeners]) listener(); };
+  const post = (type: string, payload: Record<string, unknown>) => {
+    if (!state.hostOrigin || !state.slot) return;
+    window.parent.postMessage({ type: PREFIX + type, payload: { version: 1, slot: state.slot, ...payload } }, state.hostOrigin);
   };
   const load = (requestId: string): Record_ | null => {
-    try { return JSON.parse(deps.storage.getItem(recordKey(hostOrigin!, slot!, requestId)) ?? "null") as Record_ | null; } catch { return null; }
+    try { return JSON.parse(deps.storage.getItem(recordKey(state.hostOrigin!, state.slot!, requestId)) ?? "null") as Record_ | null; } catch { return null; }
   };
-  const save = (requestId: string, record: Record_) => deps.storage.setItem(recordKey(hostOrigin!, slot!, requestId), JSON.stringify(record));
-  const live = (gen: number) => !disposed && gen === generation;
+  const save = (requestId: string, record: Record_) => deps.storage.setItem(recordKey(state.hostOrigin!, state.slot!, requestId), JSON.stringify(record));
+  const live = (gen: number) => gen === generation;
+  const ids = (lookup: ClientRequestLookup) => ({
+    ...(lookup.conversationId ? { conversationId: String(lookup.conversationId) } : {}),
+    ...(lookup.generationId ? { generationId: String(lookup.generationId) } : {}),
+  });
+  const receipt = (lookup: ClientRequestLookup) => ({
+    ...(lookup.receipt ? { receipt: lookup.receipt } : {}), ...(lookup.receiptError ? { receiptError: lookup.receiptError } : {}),
+  });
+  // A failed conversation/media task still exists: for the host that is "created" (link it, never resend).
+  const existing = (lookup: ClientRequestLookup) => (lookup.status === "created" || lookup.status === "failed") && !!(lookup.conversationId || lookup.generationId);
 
-  // created/failed/not_found are terminal and cached; pending/unknown are re-looked-up on the next commit.
-  const settle = (requestId: string, lookup: ClientRequestLookup) => {
+  const lookupAny = async (requestId: string, clientRequestId: string): Promise<ClientRequestLookup> => {
+    const record = load(requestId);
+    const operations: ClientRequestOperation[] = record ? [record.operation] : ["conversation", "media"];
+    let last: ClientRequestLookup = { status: "unknown", clientRequestId };
+    for (const operation of operations) {
+      try { last = await deps.lookup(operation, clientRequestId); } catch { return { status: "unknown", clientRequestId }; }
+      if (last.status !== "not_found") return last;
+    }
+    return last;
+  };
+
+  /** Reports a settled lookup for a committed request as result (created) or failure (absent=failed, else unknown). */
+  const report = (requestId: string, lookup: ClientRequestLookup) => {
     const base = { requestId, clientRequestId: lookup.clientRequestId };
-    if (lookup.status === "pending") { reply("commit-accepted", { ...base, status: "pending" }); return; }
-    const created = lookup.status === "created" && lookup.conversationId;
-    const status = lookup.status === "created" && !created ? "unknown" : lookup.status;
-    const message = created
-      ? { type: "result", payload: { ...base, status: "created", conversationId: String(lookup.conversationId), ...(lookup.generationId ? { generationId: String(lookup.generationId) } : {}) } }
-      : { type: "failure", payload: { ...base, status, code: lookup.errorCode ?? status.toUpperCase() } };
-    if (status !== "unknown") replies.set(requestId, message);
-    reply(message.type, message.payload);
-    if (created) deps.navigate(lookup.conversationId!);
+    if (existing(lookup)) {
+      unsettled.delete(requestId);
+      post("result", { ...base, status: "created", ...ids(lookup), ...receipt(lookup) });
+      return true;
+    }
+    if (lookup.status === "absent") {
+      unsettled.delete(requestId);
+      post("failure", { ...base, status: "failed", code: lookup.errorCode ?? "SEALED", ...receipt(lookup) });
+      return false;
+    }
+    unsettled.add(requestId);
+    post("failure", { ...base, status: "unknown", code: lookup.status === "pending" ? "PENDING" : "UNKNOWN" });
+    return false;
   };
 
-  const reconcile = async (requestId: string, operation: ClientRequestOperation, clientRequestId: string, gen: number) => {
-    let lookup: ClientRequestLookup;
-    try { lookup = await deps.lookup(operation, clientRequestId); } catch { lookup = { status: "unknown", clientRequestId }; }
-    if (live(gen)) settle(requestId, lookup);
-  };
-
-  const onIntent = async (payload: Record<string, unknown>, gen: number) => {
-    const requestId = payload.requestId as string;
-    const kind = payload.generation as Generation | undefined;
-    const requested = model(payload.model);
-    let resolved: Model | null = null;
-    try {
-      const catalogue = kind ? await deps.mediaModels(kind) : await deps.chatModels();
-      const wanted = requested ?? (kind ? null : EMBED_DEFAULT_MODEL);
-      resolved = wanted && catalogue?.some(sameModel(wanted)) ? wanted : (kind && !requested ? catalogue?.[0] ?? null : null);
-    } catch { resolved = null; }
+  const runCommit = async (current: Pending, record: Record_, gen: number) => {
+    const { requestId, submission } = current;
+    current.running = true;
+    save(requestId, { ...record, committed: true });
+    let created: Created | null = null;
+    let failure: string | null = null;
+    try { created = await submission.run(record.clientRequestId); } catch (error) { failure = definiteFailure(error); if (failure) current.reject(error as Error); }
     if (!live(gen)) return;
-    // No silent substitution: a missing default/explicit model is a failure.
-    if (!resolved) { reply("failure", { requestId, status: "failed", code: "MODEL_UNAVAILABLE" }); return; }
-    const existing = load(requestId);
-    const record: Record_ = existing ?? { clientRequestId: uuid(), model: resolved, committed: false };
-    if (!existing) save(requestId, record);
-    reply("intent-ack", { requestId, accepted: true, clientRequestId: record.clientRequestId, model: record.committed ? record.model : resolved });
+    pending = null;
+    if (created && (created.conversationId || created.generationId)) {
+      // Read-only lookup for the signed receipt; the resource already exists.
+      let lookup: ClientRequestLookup;
+      try { lookup = await deps.lookup(record.operation, record.clientRequestId); } catch { lookup = { status: "unknown", clientRequestId: record.clientRequestId }; }
+      if (!live(gen)) return;
+      const ok = existing(lookup) ? lookup : { ...lookup, status: "created" as const, ...created, receiptError: lookup.receiptError ?? "receipt_lookup_failed", receipt: undefined };
+      report(requestId, ok);
+      current.resolve(created);
+    } else if (failure) {
+      // Definitely not created: seal so the host gets an absent receipt; a racing create is reported as is.
+      let sealed: ClientRequestLookup;
+      try { sealed = await deps.seal(record.clientRequestId, record.kind); } catch { sealed = { status: "unknown", clientRequestId: record.clientRequestId }; }
+      if (!live(gen)) return;
+      report(requestId, sealed.status === "absent" ? { ...sealed, errorCode: failure } : sealed);
+    } else {
+      const lookup = await lookupAny(requestId, record.clientRequestId);
+      if (!live(gen)) return;
+      if (report(requestId, lookup)) current.resolve({ conversationId: lookup.conversationId, generationId: lookup.generationId });
+      else current.reject(new EmbedUnknownError());
+    }
+    changed();
   };
 
   const onCommit = async (payload: Record<string, unknown>, gen: number) => {
     const requestId = payload.requestId as string;
     const record = load(requestId);
-    // Commit must follow our intent-ack and echo its key.
     if (!record || record.clientRequestId !== payload.clientRequestId) return;
-    const kind = payload.generation as Generation | undefined;
-    const operation: ClientRequestOperation = kind ? "media" : "conversation";
-    const done = replies.get(requestId);
-    if (done) { reply(done.type, done.payload); return; }
-    if (inFlight.has(requestId)) return;
-    if (record.committed) {
-      // Already sent before (e.g. iframe reload): outcome unknown → lookup only, same id, never re-create.
-      inFlight.add(requestId);
-      await reconcile(requestId, operation, record.clientRequestId, gen);
-      inFlight.delete(requestId);
-      return;
+    if (pending?.requestId === requestId && !pending.running && !record.committed) return void runCommit(pending, record, gen);
+    if (pending?.requestId === requestId) return; // in flight: the outcome will be posted once
+    // Already committed (repeat, reload) or no live draft: lookup only, never create.
+    const lookup = await lookupAny(requestId, record.clientRequestId);
+    if (!live(gen)) return;
+    if (!record.committed && lookup.status === "not_found") {
+      // The draft is gone (iframe reloaded before commit): nothing was sent, so seal and say so.
+      let sealed: ClientRequestLookup;
+      try { sealed = await deps.seal(record.clientRequestId, record.kind); } catch { sealed = { status: "unknown", clientRequestId: record.clientRequestId }; }
+      if (live(gen)) report(requestId, sealed.status === "absent" ? { ...sealed, errorCode: "DRAFT_LOST" } : sealed);
+    } else report(requestId, lookup);
+    changed();
+  };
+
+  const onResolve = async (payload: Record<string, unknown>, gen: number) => {
+    const requestId = payload.requestId as string;
+    const clientRequestId = payload.clientRequestId as string;
+    if (pending?.requestId === requestId && pending.running) return; // the create in flight answers itself
+    let lookup = await lookupAny(requestId, clientRequestId);
+    if (payload.seal && lookup.status === "not_found") {
+      try { lookup = await deps.seal(clientRequestId, load(requestId)?.kind ?? "chat"); } catch { lookup = { status: "unknown", clientRequestId }; }
     }
-    const chosen = model(payload.model)!;
-    let available = false;
-    try { available = (kind ? await deps.mediaModels(kind) : await deps.chatModels())?.some(sameModel(chosen)) ?? false; } catch { available = false; }
-    // Re-check after the await: a concurrent commit may have sent or finished meanwhile.
-    if (!live(gen) || inFlight.has(requestId) || replies.has(requestId) || load(requestId)?.committed) return;
-    if (kind && (payload.attachmentIds as string[]).length) available = false; // media create is text-only
-    if (!available) { reply("failure", { requestId, clientRequestId: record.clientRequestId, status: "failed", code: "MODEL_UNAVAILABLE" }); return; }
-    inFlight.add(requestId);
-    save(requestId, { ...record, model: chosen, committed: true });
-    reply("commit-accepted", { requestId, clientRequestId: record.clientRequestId, status: "pending" });
-    try {
-      const conversationId = await deps.create({
-        clientRequestId: record.clientRequestId, input: payload.input as string, ...(kind ? { generation: kind } : {}), model: chosen,
-        attachmentIds: payload.attachmentIds as string[], skillIds: (payload.skillIds as string[]).map(Number), toolIds: (payload.toolIds as string[]).map(Number),
-      });
-      if (live(gen)) settle(requestId, { status: Number.isSafeInteger(conversationId) && conversationId > 0 ? "created" : "unknown", clientRequestId: record.clientRequestId, conversationId });
-    } catch (error) {
-      const code = definiteFailure(error);
-      if (!live(gen)) return;
-      if (code) settle(requestId, { status: "failed", clientRequestId: record.clientRequestId, errorCode: code });
-      else await reconcile(requestId, operation, record.clientRequestId, gen);
-    } finally {
-      inFlight.delete(requestId);
+    if (!live(gen)) return;
+    const status = existing(lookup) ? "created" : lookup.status === "pending" || lookup.status === "absent" ? lookup.status : "unknown";
+    if (status === "created" || status === "absent") {
+      unsettled.delete(requestId);
+      if (pending?.requestId === requestId) { pending.reject(status === "absent" ? new EmbedAbortError("SEALED") : new EmbedUnknownError()); pending = null; }
     }
+    post("resolved", { requestId, clientRequestId, status, ...(status === "created" ? ids(lookup) : {}), ...(status === "created" || status === "absent" ? receipt(lookup) : {}) });
+    changed();
+  };
+
+  const onAbort = (payload: Record<string, unknown>) => {
+    const requestId = payload.requestId as string;
+    const record = load(requestId);
+    if (!pending || pending.requestId !== requestId || pending.running || !record || record.committed || record.clientRequestId !== payload.clientRequestId) return;
+    deps.storage.removeItem(recordKey(state.hostOrigin!, state.slot!, requestId));
+    pending.reject(new EmbedAbortError(payload.reason as string));
+    pending = null;
+    changed();
+  };
+
+  const reset = () => {
+    generation++;
+    state.authenticated = false;
+    state.userId = null;
+    pending?.reject(new EmbedAbortError("SESSION_CHANGED"));
+    pending = null;
+    unsettled.clear();
   };
 
   const onMessage = (event: MessageEvent) => {
@@ -222,40 +270,78 @@ export function installEmbedComposerProtocol(configured: string | undefined, dep
     const { kind, payload } = message;
     if (kind === "init") {
       if (payload.hostOrigin !== event.origin) return;
-      if (slot !== payload.slot || hostOrigin !== event.origin) {
-        generation++;
-        authenticated = false;
-        replies.clear();
-        inFlight.clear();
-      }
-      slot = payload.slot as string;
-      hostOrigin = event.origin;
-      reply("ready", { requestId: payload.requestId, capabilities: { composer: true, nativeComposer: true, idempotencyLookup: true } });
+      if (state.slot !== payload.slot || state.hostOrigin !== event.origin) reset();
+      state.slot = payload.slot as string;
+      state.hostOrigin = event.origin;
+      post("ready", { requestId: payload.requestId, capabilities: { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true } });
+      changed();
       return;
     }
-    if (payload.slot !== slot || event.origin !== hostOrigin) return;
+    if (payload.slot !== state.slot || event.origin !== state.hostOrigin) return;
     if (kind === "credential") {
       const gen = ++generation;
       const requestId = payload.requestId;
-      authenticated = false;
+      state.authenticated = false;
       // The closure keeps only requestId; the credential passes through as an argument (handshake discipline).
       void swap(payload.ucToken as string).then((accessToken) => {
         if (!live(gen) || !accessToken) return;
         setAccessToken(accessToken);
         emitSessionChange(true);
-        authenticated = true;
-        reply("credential-ack", { requestId, authenticated: true });
+        state.authenticated = true;
+        state.userId = tokenUserId(accessToken);
+        post("credential-ack", { requestId, authenticated: true });
+        changed();
       });
       return;
     }
-    if (!authenticated) return;
-    if (kind === "intent") void onIntent(payload, generation);
-    else if (kind === "commit") void onCommit(payload, generation);
+    if (!state.authenticated) return;
+    if (kind === "commit") void onCommit(payload, generation);
+    else if (kind === "abort") onAbort(payload);
+    else if (kind === "resolve") void onResolve(payload, generation);
+    else for (const listener of [...hostListeners]) listener(kind as "viewport" | "focus", payload);
   };
 
-  window.addEventListener("message", onMessage);
+  return {
+    state: state as Readonly<ChannelState>,
+    onMessage,
+    subscribe(listener: () => void) { listeners.add(listener); return () => void listeners.delete(listener); },
+    onHost(listener: HostListener) { hostListeners.add(listener); return () => void hostListeners.delete(listener); },
+    post(type: "layout" | "model", payload: Record<string, unknown>) { post(type, payload); },
+    /** Sends intent and resolves once the host committed and the request was created. */
+    submit(submission: Submission): Promise<Created> {
+      if (!state.authenticated || !state.slot) return Promise.reject(new EmbedAbortError("NOT_CONNECTED"));
+      if (pending || unsettled.size) return Promise.reject(new EmbedUnknownError());
+      // One id serves both roles, so the engine's stored requestId equals the receipt rid (D12).
+      const requestId = uuid();
+      save(requestId, { clientRequestId: requestId, kind: submission.kind, operation: submission.operation, committed: false });
+      return new Promise<Created>((resolve, reject) => {
+        pending = { requestId, submission, resolve, reject, running: false };
+        changed();
+        post("intent", {
+          requestId, clientRequestId: requestId, title: [...submission.title].slice(0, 2000).join(""), kind: submission.kind,
+          counts: submission.counts, model: submission.model,
+        });
+      });
+    },
+    /** Logout / account switch: forget the session (drafts are cleared by the caller). */
+    revoke() { reset(); clearAccessToken(); changed(); },
+  };
+}
+
+export type EmbedComposerChannel = ReturnType<typeof createEmbedComposerChannel>;
+
+let installed: EmbedComposerChannel | null = null;
+/** The document's channel once installed (null at top level, unreleased or unconfigured). */
+export const embedComposerChannel = () => installed;
+
+export function installEmbedComposerProtocol(configured: string | undefined, deps: EmbedComposerDeps): () => void {
+  if (!EMBED_COMPOSER_RELEASED || typeof window === "undefined" || window.parent === window) return () => undefined;
+  if (!allowedHostOrigins(configured).size) return () => undefined;
+  const channel = createEmbedComposerChannel(configured, deps);
+  installed = channel;
+  window.addEventListener("message", channel.onMessage);
   return () => {
-    disposed = true;
-    window.removeEventListener("message", onMessage);
+    window.removeEventListener("message", channel.onMessage);
+    if (installed === channel) installed = null;
   };
 }

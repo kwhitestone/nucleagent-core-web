@@ -39,32 +39,16 @@ installEmbedHostHandshake(undefined, async (request, signal) => {
 });
 
 // MUYU-582 V7: `#/embed/composer` protocol; same early-registration reason as above.
+// The native composer (EmbedComposer.vue) creates; this channel only gates it on the host commit.
 installEmbedComposerProtocol(configValue("VITE_EMBED_HOST_ORIGINS"), {
-  chatModels: async () => {
-    await startup;
-    const { listTypedModels } = await import("./contracts/model-catalog");
-    return listTypedModels("chat", { includeUnavailable: false });
-  },
-  mediaModels: async (kind) => {
-    await startup;
-    return (await import("./addons/conversation/api/media")).listMediaModels(kind);
-  },
-  create: async (request) => {
-    await startup;
-    const { conversationBody, mediaBody } = await import("./composables/embedComposerProtocol");
-    if (request.generation) {
-      const [media, registry] = await Promise.all([import("./addons/conversation/api/media"), import("./addons/conversation/registry")]);
-      const params = registry.requestParams(request.generation, registry.defaultParams(request.generation));
-      return Number((await media.createGeneration(mediaBody(request, params))).conversationId);
-    }
-    const { useConversationStore } = await import("./addons/conversation/store/conversation");
-    return (await useConversationStore().create(conversationBody(request))).id;
-  },
   lookup: async (operation, clientRequestId) => {
     await startup;
     return (await import("./addons/conversation/api/clientRequest")).lookupClientRequest(operation, clientRequestId);
   },
-  navigate: (conversationId) => void router.push(`/c/${conversationId}`),
+  seal: async (clientRequestId, kind) => {
+    await startup;
+    return (await import("./addons/conversation/api/clientRequest")).sealClientRequest(clientRequestId, kind);
+  },
   storage: sessionStorage,
 });
 

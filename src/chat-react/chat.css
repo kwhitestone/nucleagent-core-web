@@ -729,3 +729,7 @@
 .mc-skill-chips .mc-chip { display: inline-grid; grid-template-columns: minmax(0, 1fr) auto; }
 .mc-skill-chips .mc-chip-remove { display: block; padding: 3px 5px; font-size: 16px; }
 @media (max-width: 600px) { .mc-grant-tag .mc-chip-name { max-width: 42vw; } }
+
+/* MUYU-582 V7 /embed/composer: dvh is the iframe's own height there, so menus follow the host's viewport hint. */
+[data-embed="composer"] .mc-add > .mc-menu,
+[data-embed="composer"] .mc-model-picker > .mc-menu { max-height: var(--embed-menu-max, 350px); }

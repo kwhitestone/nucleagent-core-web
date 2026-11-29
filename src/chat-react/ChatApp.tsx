@@ -26,7 +26,7 @@ import { StoredMediaPreview } from "./StoredMediaPreview";
 import { guardMediaSend } from "./mediaPolicy";
 import { directMediaRequest, directMediaTool, directMediaReady, mediaDefaults, mediaFrames, type DirectMedia, type Wired } from "./workflowParams";
 import { listToolCatalogPages } from "@/addons/conversation/api/toolCatalog";
-import { createGeneration, listGenerations } from "@/addons/conversation/api/media";
+import { createGeneration, listGenerations, type CreateGenerationBody, type CreatedGeneration } from "@/addons/conversation/api/media";
 import { MEDIA_KINDS, requestParams } from "@/addons/conversation/registry";
 import { getSessionBindings, updateSessionBindings, type SessionBindings } from "@/addons/conversation/api/sessionBindings";
 import { conversationModelChoice } from "@/addons/conversation/composables/conversationModelRestore";
@@ -79,6 +79,10 @@ export interface ChatProps {
   strings: IslandStrings;
   /** Per-turn settlement source; none exists yet, so the host passes nothing and usage shows "—". */
   settlementReader?: SettlementReader;
+  /** Core media create; the embed composer routes it through the host commit (MUYU-582 V7). */
+  createGeneration?(body: CreateGenerationBody): Promise<CreatedGeneration>;
+  /** `/embed/composer`: initialModel must be listed, available and executor-compatible or none is chosen (send off). */
+  composerOnly?: boolean;
 }
 
 const EMPTY = createConversationState("new");
@@ -88,16 +92,17 @@ const EMPTY = createConversationState("new");
 const withIslandStrings = (t: Translate, strings: Record<string, string>): Translate => (key, named) =>
   key.startsWith("chatReact.") ? strings[key.slice(10)] ?? key : t(key, named);
 
-export function ChatApp(props: ChatProps) {
+/** New/existing chat state and send paths shared by ChatApp and the embed composer (mountComposer.tsx). */
+export function useChatComposer(props: ChatProps) {
   const { conversationId } = props;
   const locale = props.locale ?? "zh-CN";
   const t = useMemo(() => withIslandStrings(props.t, props.strings), [props.t, props.strings]);
   const report = useMemo(() => (error: Error) => toast.error(error.name === "ZodError" ? t("chatReact.badUpdate") : modelErrorMessage(error, t)), [t]);
-  const selectedSettings = useSettings(conversationId, t, props.initialModel);
+  const selectedSettings = useSettings(conversationId, t, props.initialModel, props.composerOnly);
   const profileScope = `${conversationId ?? "new"}:${selectedSettings.backend}:${selectedSettings.model?.providerId}:${selectedSettings.model?.model}`;
   const preference = useModelPreference(profileScope, selectedSettings.backend ?? "", selectedSettings.model?.providerId, selectedSettings.model?.model ?? "");
   const resolved = preference.selection;
-  const shownModel = selectedSettings.model ?? (resolved?.model && resolved.providerId ? { providerId: resolved.providerId, model: resolved.model } : null);
+  const shownModel = selectedSettings.model ?? (!props.composerOnly && resolved?.model && resolved.providerId ? { providerId: resolved.providerId, model: resolved.model } : null);
   // MUYU-365 V5: an executor switch is judged against (and keeps) the model the pill shows, never re-resolved silently.
   // The image gate judges the same shown model (a fresh chat sends to that default), not "null = 默认模型".
   const settings = { ...selectedSettings, model: shownModel, imageGate: selectedSettings.gateFor(shownModel), pick: (choice: Choice | null) => selectedSettings.pick(choice, shownModel) };
@@ -136,7 +141,7 @@ export function ChatApp(props: ChatProps) {
   const messageActions = useMessageActions(conversationId, !!core && isRunning(core.state), props.navigate, (fork) => props.onFork?.(fork), report);
   const attachments = useMemo(() => storageAttachmentAdapter((file, message) => toast.error(`${file.name}: ${message}`)), []);
   const view = { locale, nowMs: useClock(!!core && core.state.status === "running") };
-  const suggestions = useSuggestions(!conversationId, locale);
+  const suggestions = useSuggestions(!conversationId && !props.composerOnly, locale);
   const settlementSteps = settlementKeys(core?.state);
   // MUYU-409: media keys are in `steps`, so a new media task re-reads and keeps re-reading until its receipt lands.
   const evidence = useSettlement(conversationId, props.settlementReader, core?.state.status, settlementSteps);
@@ -154,7 +159,7 @@ export function ChatApp(props: ChatProps) {
   const generate = async (input: string, files: readonly unknown[] = []) => {
     if (files.length) throw new Error(t("chatReact.mediaTextOnly"));
     const { kind, model } = settings.media!;
-    const created = await createGeneration({ kind, providerId: Number(model.providerId), model: model.model, prompt: input, conversationId: Number(conversationId ?? 0), ...requestParams(kind, settings.params ?? {}) });
+    const created = await (props.createGeneration ?? createGeneration)({ kind, providerId: Number(model.providerId), model: model.model, prompt: input, conversationId: Number(conversationId ?? 0), ...requestParams(kind, settings.params ?? {}) });
     if (!conversationId && created.conversationId) props.navigate(`/c/${created.conversationId}`);
   };
   // New conversation with the current model and executor, then open it.
@@ -222,7 +227,12 @@ export function ChatApp(props: ChatProps) {
       stop: () => Promise.resolve(),
     }, undefined, attachments), suggestions };
   const runtime = useExternalStoreRuntime(adapter);
+  return { t, locale, settings, preference, grants, inFlight, slot, mediaLimit, start, profilePanel, runtime, core, evidence, messageActions };
+}
 
+export function ChatApp(props: ChatProps) {
+  const { conversationId } = props;
+  const { t, locale, settings, preference, grants, inFlight, slot, mediaLimit, start, profilePanel, runtime, core, evidence, messageActions } = useChatComposer(props);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.ViewportProvider>
@@ -385,7 +395,7 @@ export type Settings = Pick<ReturnType<typeof useSettings>, "groups" | "model" |
  * empty), Cancel as the stop square while running, and a queue button once there is text during a run.
  */
 /** `controls` is the only way to add to the Controls menu: it renders inside the ModelControls panel, never as a second entry. */
-export function Composer({ t, settings, placeholder, controls, workflow, grants, profile, queue, inFlight, preferenceReady = true }: { queue?: { failure: SlotFailure | null; reason: string | null; retry(): void }; inFlight?: number; preferenceReady?: boolean; t: Translate; settings: Settings; placeholder: string; controls?: ReactNode; workflow?: ReactNode; grants?: ToolGrants; profile?: ComponentProps<typeof ModelControls>["profile"] }) {
+export function Composer({ t, settings, placeholder, controls, workflow, grants, profile, queue, inFlight, preferenceReady = true, autoFocus = true }: { autoFocus?: boolean; queue?: { failure: SlotFailure | null; reason: string | null; retry(): void }; inFlight?: number; preferenceReady?: boolean; t: Translate; settings: Settings; placeholder: string; controls?: ReactNode; workflow?: ReactNode; grants?: ToolGrants; profile?: ComponentProps<typeof ModelControls>["profile"] }) {
   const [section, setSection] = useState<"home" | "files" | "drive" | "preset">("home");
   const menu = useMenu(false, section);
   const aui = useAui();
@@ -474,7 +484,7 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
             </div>
           )}
         </ComposerPrimitive.Queue>
-        <ComposerPrimitive.Input className="mc-input" rows={1} minRows={1} maxRows={8} autoFocus submitMode={preferenceBlocked || (settings.media || visionBlocked) && blocked ? "none" : "enter"} placeholder={placeholder} aria-label={placeholder} />
+        <ComposerPrimitive.Input className="mc-input" rows={1} minRows={1} maxRows={8} autoFocus={autoFocus} submitMode={preferenceBlocked || (settings.media || visionBlocked) && blocked ? "none" : "enter"} placeholder={placeholder} aria-label={placeholder} />
         {settings.media && <div className="mc-media-panel" role="status" data-testid="mc-media-mode" aria-busy={settings.mediaPending || undefined}>
           <span className="mc-sr-only">{settings.media.model.model}</span>
           {full && <p className="mc-hint" role="alert" data-testid="mc-inflight-full">{fill(t("chatReact.mediaInFlightHint"), { n: inFlight, m: MEDIA_KINDS[settings.media.kind].busyLimit })}</p>}
@@ -1030,7 +1040,7 @@ function coreJob(kind: "image" | "video", t: Translate): DirectMedia {
     properties: { input: { type: "string" }, ...Object.fromEntries(params.map((param) => [param.key, { type: "string", enum: param.values, default: param.default, description: t(`chatGen.param.${param.key}`) }])) } } } };
 }
 
-export function useSettings(conversationId: string | undefined, t: Translate, initialModel?: ModelChoice) {
+export function useSettings(conversationId: string | undefined, t: Translate, initialModel?: ModelChoice, strictInitial = false) {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [backends, setBackends] = useState<ExecutionBackendOption[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
@@ -1067,9 +1077,11 @@ export function useSettings(conversationId: string | undefined, t: Translate, in
       setProviders(p); setBackends(b); setModels(chatModels); setStrategy(policy);
       setGroups(nextGroups);
       if (selectionRevision.current === revision) {
-        setModel(initialModel && chatModels.some((entry) => entry.type === "chat" && entry.providerId === initialModel.providerId && entry.model === initialModel.model)
-          ? initialModel
-          : initialChatModel({
+        const listed = initialModel && chatModels.find((entry) => entry.type === "chat" && entry.providerId === initialModel.providerId && entry.model === initialModel.model);
+        const option = b.find((entry) => entry.id === nextBackend);
+        // Embed: never substitute an unavailable default; no model means send stays off until the user picks one.
+        const usable = !!listed && (!strictInitial || (availabilityOf(listed).state !== "unavailable" && (!option || executionBackendCompatibility(option, initialModel, p).allowed)));
+        setModel(usable ? initialModel : strictInitial && initialModel ? null : initialChatModel({
           strategy: policy, conversationId, selected: conversation ? conversationModelChoice(conversation) : null,
           explicit: false, backend: nextBackend, models: chatModels.filter((entry) => availabilityOf(entry).state !== "unavailable"),
           allowed: (candidate) => {
