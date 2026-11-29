@@ -731,5 +731,14 @@
 @media (max-width: 600px) { .mc-grant-tag .mc-chip-name { max-width: 42vw; } }
 
 /* MUYU-582 V7 /embed/composer: dvh is the iframe's own height there, so menus follow the host's viewport hint. */
+/* V8: the -8px keeps the gap above the composer inside the space the host grows the iframe by. */
 [data-embed="composer"] .mc-add > .mc-menu,
-[data-embed="composer"] .mc-model-picker > .mc-menu { max-height: var(--embed-menu-max, 350px); }
+[data-embed="composer"] .mc-model-picker > .mc-menu,
+[data-embed="composer"] .mc-tools-panel { max-height: calc(var(--embed-menu-max, 350px) - 8px); }
+[data-embed="composer"] .mc-grants { max-height: 236px; }
+[data-embed="composer"] .mc-skill-chips, [data-embed="composer"] .mc-manual-chips, [data-embed="composer"] .mc-grant-detail { max-height: 96px; }
+[data-embed="composer"] .mc-examples { max-height: 160px; }
+/* Original home card is 720×160: the composer keeps that floor, toolbar on its bottom edge. */
+[data-embed="composer"] .mc-composer { min-height: 160px; display: flex; flex-direction: column; }
+[data-embed="composer"] .mc-composer > :last-child { flex: 1; display: flex; flex-direction: column; }
+[data-embed="composer"] .mc-toolbar { margin-top: auto; }

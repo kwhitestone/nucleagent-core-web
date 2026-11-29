@@ -182,3 +182,67 @@ test("/chat, /c/:id and agentia:embed-start stay as they were; /embed/composer s
   assert.match(routes, /path: "\/embed\/composer",[\s\S]{0,400}meta: \{ embedOnly: true \}/);
   assert.match(readFileSync("src/composables/useEmbedHostHandshake.ts", "utf8"), /agentia:embed-start/);
 });
+
+// MUYU-582 V8: upward popovers were drawn at y<0 and the layout height ignored them (NUC-REQUEST-582).
+test("V8 layout: expanded height = composer + open popover rect + 8 (80–900); Esc and an outside press return inline", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = fakeChannel();
+  const proto = window.HTMLElement.prototype;
+  const rect = proto.getBoundingClientRect;
+  let menuHeight = 382;
+  // jsdom has no layout: the island is 160 tall, an open menu menuHeight tall (scrollHeight would miss it).
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    const height = this.matches("[data-embed]") ? 160 : this.matches(".mc-menu, .mc-tools-panel") ? menuHeight : 0;
+    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height, width: 0, height, toJSON() {} } as DOMRect;
+  };
+  const layouts = () => fake.posts.filter(([type]) => type === "layout").map(([, p]) => `${p.mode}:${p.height}`);
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    assert.equal(layouts().at(-1), "inline:160");
+    const plus = view.container.querySelector<HTMLButtonElement>('button.mc-round[aria-haspopup="menu"]')!;
+    await React.act(async () => plus.click());
+    await settle();
+    assert.equal(layouts().at(-1), "expanded:550");
+    await React.act(async () => { plus.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    assert.equal(layouts().at(-1), "inline:160");
+    assert.equal(document.activeElement, plus, "Esc hands focus back to ＋");
+
+    menuHeight = 2000;
+    const model = view.container.querySelector<HTMLButtonElement>('[data-testid="mc-model"]')!;
+    await React.act(async () => model.click());
+    await settle();
+    assert.equal(layouts().at(-1), "expanded:900", "clamped to 900");
+    await React.act(async () => { document.body.dispatchEvent(new window.Event("pointerdown", { bubbles: true })); });
+    await settle();
+    assert.equal(layouts().at(-1), "inline:160", "an outside press (transparent area) closes and reports inline");
+    assert.equal(view.container.querySelector(".mc-menu:not([hidden])"), null);
+  } finally { proto.getBoundingClientRect = rect; await view.close(); }
+});
+
+test("V8 embed styles: bottom-anchored root, 160 floor, menus bounded by --embed-menu-max only; /chat CSS and copy unchanged", async () => {
+  const view = readFileSync("src/addons/conversation/views/EmbedComposer.vue", "utf8");
+  assert.match(view, /\.embed-composer \{ height: 100%; display: flex; flex-direction: column; justify-content: flex-end;/);
+  const css = readFileSync("src/chat-react/chat.css", "utf8");
+  const embed = css.slice(css.indexOf("/* MUYU-582 V7 /embed/composer"));
+  for (const sel of [".mc-add > .mc-menu", ".mc-model-picker > .mc-menu", ".mc-tools-panel"]) {
+    assert.ok(embed.includes(`[data-embed="composer"] ${sel}`), sel);
+  }
+  assert.match(embed, /max-height: calc\(var\(--embed-menu-max, 350px\) - 8px\)/);
+  assert.match(embed, /\[data-embed="composer"\] \.mc-composer \{ min-height: 160px;/);
+  for (const rule of embed.split("\n").filter((line) => line.includes("{"))) assert.match(rule, /^\[data-embed="composer"\]/, rule);
+  // Standalone /chat rules stay byte-for-byte what they were.
+  assert.match(css, /\.mc-menu \{\n  position: absolute;\n  bottom: calc\(100% \+ 8px\);/);
+  assert.match(css, /\.mc-model-picker > \.mc-menu \{ width: 20rem; max-width: calc\(100vw - 1rem\); max-height: min\(500px, calc\(100dvh - 230px\)\);/);
+  assert.match(css, /\.mc-composer \{\n  position: relative;\n  max-width: var\(--mc-col\);[\s\S]{0,400}transition: border-color 0\.12s;\n\}/);
+  const { ZH_STRINGS } = await import("../src/chat-react/islandStringsZh.ts");
+  const { EN_STRINGS } = await import("../src/chat-react/islandStringsEn.ts");
+  assert.equal(ZH_STRINGS.newPlaceholder, "描述你的任务");
+  assert.equal(EN_STRINGS.newPlaceholder, "Describe your task");
+  // Same copy as Agentia's home card (agentia-engine-web i18n inputPlaceholder).
+  assert.equal(ZH_STRINGS.embedPlaceholder, "描述你要完成的事务……\n例如：帮我起草一份 M0 阶段核心团队招募邮件…");
+  assert.equal(EN_STRINGS.embedPlaceholder, "Describe the task you want to accomplish…");
+  assert.match(readFileSync("src/chat-react/ChatApp.tsx", "utf8"), /placeholder=\{t\(isNew \? "chatReact\.newPlaceholder"|chatReact\.newPlaceholder/);
+  assert.match(readFileSync("src/chat-react/mountComposer.tsx", "utf8"), /placeholder=\{t\("chatReact\.embedPlaceholder"\)\}/);
+});

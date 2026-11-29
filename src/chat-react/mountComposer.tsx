@@ -70,7 +70,7 @@ function EmbedComposer(props: ChatProps & { channel: EmbedComposerChannel; creat
           await start({ input: `${t("chatReact.workflowRun")}: ${name}`, toolIds: [toolInvocation.toolId], toolInvocation });
         }} />}
         profile={profilePanel} controls={<>{modelStatus === "default_unavailable" && <p role="status" data-testid="mc-embed-model-unavailable">{t("chatReact.defaultModelUnresolved")}</p>}{preference.error && <p role="alert">{t("chatReact.preferenceError")}</p>}</>}
-        placeholder={t("chatReact.newPlaceholder")} />
+        placeholder={t("chatReact.embedPlaceholder")} />
       </ThreadPrimitive.ViewportProvider>
     </AssistantRuntimeProvider>
   );
@@ -108,9 +108,11 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
     const measure = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const open = !!element.querySelector(".mc-menu:not([hidden]), .mc-tools-panel:not([hidden])");
-        const mode = !open ? "inline" : window.innerWidth <= 520 ? "fullscreen" : "expanded";
-        const height = Math.min(900, Math.max(80, Math.ceil(element.scrollHeight)));
+        // Popovers open upwards out of the island box, so scrollHeight misses them: measure their rects (V8).
+        const open = [...element.querySelectorAll<HTMLElement>(".mc-menu:not([hidden]), .mc-tools-panel:not([hidden])")];
+        const mode = !open.length ? "inline" : window.innerWidth <= 520 ? "fullscreen" : "expanded";
+        const popover = Math.max(0, ...open.map((node) => node.getBoundingClientRect().height));
+        const height = Math.min(900, Math.max(80, Math.ceil(element.getBoundingClientRect().height + (open.length ? popover + 8 : 0))));
         const next = `${mode}:${height}`;
         if (next !== last) { last = next; channel.post("layout", { mode, height }); }
       });
@@ -119,12 +121,13 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
     resize.observe(element);
     const mutation = new MutationObserver(measure);
     mutation.observe(element, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+    element.addEventListener("animationend", measure); // the pop-in animation scales the menu while it runs
     const off = channel.onHost((kind, payload) => {
       if (kind === "focus") element.querySelector<HTMLTextAreaElement>(".mc-input")?.focus();
-      else element.style.setProperty("--embed-menu-max", `${payload.maxMenuHeight}px`);
+      else { element.style.setProperty("--embed-menu-max", `${payload.maxMenuHeight}px`); measure(); } // the open menu resizes to the hint
     });
     measure();
-    return () => { cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); off(); };
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); element.removeEventListener("animationend", measure); off(); };
   }, [element, channel]);
 }
 

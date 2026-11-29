@@ -68,5 +68,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.embed-composer { background: transparent; color-scheme: light; }
+/* V8: fill the iframe and sit on its bottom edge, so upward menus open into the space the host grows above it. */
+.embed-composer { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; background: transparent; color-scheme: light; }
+</style>
+<style>
+/* The area above the composer is see-through over the host page (only on this route). */
+html:has([data-embed="composer"]), body:has([data-embed="composer"]) { background: transparent; }
 </style>
