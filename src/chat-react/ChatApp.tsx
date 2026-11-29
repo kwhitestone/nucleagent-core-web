@@ -388,7 +388,8 @@ function MediaPill({ kind, t, settings, running, close }: { kind: "image" | "vid
   </button>;
 }
 
-export type Settings = Pick<ReturnType<typeof useSettings>, "groups" | "model" | "backend" | "busy" | "pick"> & { independentTools?: number; compatible?(choice: Choice): boolean; compatibleWith?(choice: Choice, backend: string): boolean; allowed?: boolean; media?: { kind: "image" | "video"; model: ModelChoice } | null; imageGate?: ImageGate; modelHint?: string; direct?: DirectMedia | null; mediaReady?: boolean; mediaPending?: boolean; loadWired?(fresh?: boolean): Promise<Wired>; enter?(kind: "image" | "video"): void; mediaNone?(kind: string): string | undefined; params?: Record<string, string>; setParam?(name: string, value: string): void };
+export type Catalog = "loading" | "failed" | "ready";
+export type Settings = Pick<ReturnType<typeof useSettings>, "groups" | "model" | "backend" | "busy" | "pick"> & { catalog?: Catalog; retry?(): void; independentTools?: number; compatible?(choice: Choice): boolean; compatibleWith?(choice: Choice, backend: string): boolean; allowed?: boolean; media?: { kind: "image" | "video"; model: ModelChoice } | null; imageGate?: ImageGate; modelHint?: string; direct?: DirectMedia | null; mediaReady?: boolean; mediaPending?: boolean; loadWired?(fresh?: boolean): Promise<Wired>; enter?(kind: "image" | "video"): void; mediaNone?(kind: string): string | undefined; params?: Record<string, string>; setParam?(name: string, value: string): void };
 
 /**
  * Composer on aui primitives: autosize Input (1–8 rows), AddAttachment, Send (aui disables it while
@@ -449,6 +450,8 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
     executor: settings.groups.find((g) => g.kind === "executor")?.options.find((o) => o.choice.kind === "executor" && o.choice.backend === settings.backend)?.label ?? settings.backend ?? "",
   }) : undefined;
   const preferenceBlocked = !settings.media && !preferenceReady;
+  // MUYU-582 V12: send off while the catalog is not ready says why (embed: no model until it loads).
+  const catalogText = settings.catalog === "failed" ? t("chatReact.modelsLoadFailed") : settings.catalog === "loading" ? t("chatReact.modelsLoading") : undefined;
   const blocked = preferenceBlocked || settings.busy || visionBlocked || full || mismatch || (!!settings.media && (running || !settings.direct
     || !directMediaReady(settings.direct, settings.params ?? {}, input)));
   return (
@@ -541,10 +544,10 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
             <button type="button" aria-label={t("chatReact.exitMode")} onClick={() => settings.enter?.(settings.media!.kind)}>×</button>
           </span>}
           <span className="mc-spacer" />
-          <ModelMenu mode={settings.media?.kind} t={t} groups={settings.groups} value={settings.media ? choiceValue(settings.media) : settings.model ? choiceValue({ kind: "chat", model: settings.model }) : ""}
+          <ModelMenu catalog={settings.catalog} onRetry={settings.retry} mode={settings.media?.kind} t={t} groups={settings.groups} value={settings.media ? choiceValue(settings.media) : settings.model ? choiceValue({ kind: "chat", model: settings.model }) : ""}
             backend={settings.backend} disabled={settings.busy || running} onPick={settings.pick} hasImage={hasImage} compatible={settings.compatible} compatibleWith={settings.compatibleWith} />
           {actions[0] !== "stop" && (
-            <ComposerPrimitive.Send className={running ? "mc-round" : "mc-send"} data-testid="mc-send" disabled={blocked} aria-label={sendLabel} title={mismatchText ?? sendLabel}><SendMark /></ComposerPrimitive.Send>
+            <ComposerPrimitive.Send className={running ? "mc-round" : "mc-send"} data-testid="mc-send" disabled={blocked} aria-label={sendLabel} title={mismatchText ?? (blocked ? catalogText : undefined) ?? sendLabel}><SendMark /></ComposerPrimitive.Send>
           )}
           {actions.includes("stop") && (
             <ComposerPrimitive.Cancel className="mc-send mc-send--stop" data-testid="mc-stop" aria-label={t("chatReact.stop")} title={t("chatReact.stop")}><StopMark /></ComposerPrimitive.Cancel>
@@ -838,7 +841,7 @@ export function MessageRow({ role, t, locale, conversationId = "", evidence, act
  * the provider is a small second line; the current row is checked and scrolled to on open.
  * Rule C (design-1123): visibleOptions() drops unavailable / incompatible rows; the current one stays, marked ⚠.
  */
-export function ModelMenu(props: { mode?: "image" | "video"; t: Translate; groups: Group[]; value: string; backend: string | null; disabled: boolean; onPick(choice: Choice | null): void; defaultOpen?: boolean; hasImage?: boolean; onOpen?(): void; compatible?(choice: Choice): boolean; compatibleWith?(choice: Choice, backend: string): boolean }) {
+export function ModelMenu(props: { catalog?: Catalog; onRetry?(): void; mode?: "image" | "video"; t: Translate; groups: Group[]; value: string; backend: string | null; disabled: boolean; onPick(choice: Choice | null): void; defaultOpen?: boolean; hasImage?: boolean; onOpen?(): void; compatible?(choice: Choice): boolean; compatibleWith?(choice: Choice, backend: string): boolean }) {
   const { t } = props;
   const groups = props.groups.filter(group => !props.mode || group.kind === props.mode || group.kind === "executor");
   const { open, setOpen, root, trigger, close: shut } = useMenu(props.defaultOpen);
@@ -865,8 +868,11 @@ export function ModelMenu(props: { mode?: "image" | "video"; t: Translate; group
   const fitsNow = (o: Option) => !props.compatible || props.compatible(o.choice);
   const empty = !listable.some(fitsNow);
   const back = mismatch ? executors.find((o) => o.choice.kind === "executor" && runsOn(current!, o.choice.backend)) : undefined;
-  const [head, tail] = current ? splitName(current.label, all.map((o) => o.label)) : ["", t(empty && !props.mode ? "chatReact.noModels" : "common.modelDefault")];
-  const model = current?.label ?? (empty && !props.mode ? t("chatReact.noModels") : t("common.modelDefault"));
+  // MUYU-582 V12: a failed or pending catalog read is never shown as 无可用模型.
+  const failed = props.catalog === "failed";
+  const pending = failed ? t("chatReact.modelsLoadFailed") : props.catalog === "loading" && !current ? t("chatReact.modelsLoading") : undefined;
+  const [head, tail] = current && !failed ? splitName(current.label, all.map((o) => o.label)) : ["", pending ?? t(empty && !props.mode ? "chatReact.noModels" : "common.modelDefault")];
+  const model = (!failed && current?.label) || pending || (empty && !props.mode ? t("chatReact.noModels") : t("common.modelDefault"));
   const close = () => { shut(); setQuery(""); setEngineOpen(false); };
   const needle = query.trim().toLowerCase();
   const visible = (g: Group) => visibleOptions(g.options.map((o) => props.compatible && g.kind === "chat" && !props.compatible(o.choice) ? { ...o, incompatible: true as const } : o), props.value)
@@ -950,10 +956,10 @@ export function ModelMenu(props: { mode?: "image" | "video"; t: Translate; group
   const executorName = (o: Option) => o.label;
   return (
     <div className="mc-model mc-model-picker" ref={root} onKeyDown={onKeyDown}>
-      <button ref={trigger} type="button" className="mc-pill mc-model-trigger" data-testid="mc-model" aria-haspopup="listbox" aria-expanded={open} data-stale={stale || undefined}
+      <button ref={trigger} type="button" className="mc-pill mc-model-trigger" data-testid="mc-model" aria-haspopup="listbox" aria-expanded={open} data-stale={stale || undefined} data-catalog={props.catalog ?? "ready"}
         aria-label={[t("chatReact.pickerLabel"), model, current?.hint, current?.upstream, executor, mismatch ? fill(t("chatReact.engineMismatch"), { model, executor: executor ?? "" }) : stale && staleText].filter(Boolean).join(" · ")}
         title={[model, executor, current?.upstream && `${t("chatReact.upstream")}: ${current.upstream}`].filter(Boolean).join(" · ")} disabled={props.disabled}
-        onClick={() => { props.onOpen?.(); if (open) close(); else setOpen(true); }}>
+        onClick={() => { if (failed) return props.onRetry?.(); props.onOpen?.(); if (open) close(); else setOpen(true); }}>
         {stale && <span aria-hidden="true">⚠</span>}<span className="mc-model-name"><span className="mc-model-head">{head}</span><span className="mc-model-tail">{tail}</span></span><ChevronMark size={12} />
       </button>
       {open && <div className="mc-scrim" onClick={close} />}
@@ -969,7 +975,7 @@ export function ModelMenu(props: { mode?: "image" | "video"; t: Translate; group
           const box = event.currentTarget;
           if (box.scrollTop + box.clientHeight >= box.scrollHeight - 32 && flat.length < total) setLimit(flat.length + 32);
         }} style={{ maxHeight: "18rem" }}>
-          {empty && !needle && !props.mode ? <div className="mc-menu-empty" data-testid="mc-model-empty">
+          {empty && !needle && !props.mode && (props.catalog ?? "ready") === "ready" ? <div className="mc-menu-empty" data-testid="mc-model-empty">
             <p className="mc-menu-label">{fill(t("chatReact.noModelsFor"), { executor: executor ?? "" })}</p>
             {executors.length > 1 && <button type="button" className="mc-link" data-testid="mc-engine-open" onClick={() => setEngineOpen(true)}>{t("chatReact.engineOpen")}</button>}
           </div> : null}
@@ -1053,6 +1059,8 @@ function coreJob(kind: "image" | "video", t: Translate): DirectMedia {
     properties: { input: { type: "string" }, ...Object.fromEntries(params.map((param) => [param.key, { type: "string", enum: param.values, default: param.default, description: t(`chatGen.param.${param.key}`) }])) } } } };
 }
 
+const RETRY_MS = [1000, 3000, 8000];
+
 export function useSettings(conversationId: string | undefined, t: Translate, initialModel?: ModelChoice, strictInitial = false) {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [backends, setBackends] = useState<ExecutionBackendOption[]>([]);
@@ -1064,6 +1072,11 @@ export function useSettings(conversationId: string | undefined, t: Translate, in
   const [strategy, setStrategy] = useState<ChatStrategy | null>(null);
   const [models, setModels] = useState<TypedModel[]>([]);
   const selectionRevision = useRef(0);
+  // MUYU-582 V12: a failed catalog read is its own state (never an empty catalogue): bounded read-only retries, plus retry().
+  const [catalog, setCatalog] = useState<Catalog>("loading");
+  const [reload, setReload] = useState(0);
+  const failures = useRef(0);
+  useEffect(() => { failures.current = 0; }, [conversationId]);
 
   useEffect(() => {
     let live = true;
@@ -1077,10 +1090,14 @@ export function useSettings(conversationId: string | undefined, t: Translate, in
       if (live) setStrategy(loaded);
     });
     setBusy(true);
+    setCatalog("loading");
+    let lost = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const lose = <T,>(fallback: T) => () => { lost = true; return fallback; };
     void Promise.all([
-      listProviders().catch(() => [] as Provider[]),
-      listAllTypedModels({ includeUnavailable: true, generationOnly: true }).catch(() => null),
-      listExecutionBackends().catch(() => [] as ExecutionBackendOption[]),
+      listProviders().catch(lose([] as Provider[])),
+      listAllTypedModels({ includeUnavailable: true, generationOnly: true }).catch(lose(null)),
+      listExecutionBackends().catch(lose([] as ExecutionBackendOption[])),
       conversationId ? getConversation(conversationId).catch(() => null) : Promise.resolve(null),
     ]).then(([p, typed, b, conversation]) => {
       if (!live) return;
@@ -1104,10 +1121,13 @@ export function useSettings(conversationId: string | undefined, t: Translate, in
           }));
         setBackend(nextBackend);
       }
+      setCatalog(lost ? "failed" : "ready");
+      if (!lost) failures.current = 0;
+      else if (failures.current < RETRY_MS.length) timer = setTimeout(() => setReload((n) => n + 1), RETRY_MS[failures.current++]);
       setBusy(false);
     });
-    return () => { live = false; };
-  }, [conversationId]);
+    return () => { live = false; clearTimeout(timer); };
+  }, [conversationId, reload]);
 
   // Direct media models: each one's Toolgate job tool and real parameters (null = a ready row whose schema cannot
   // carry the prompt). An existing conversation sends only with the tool bound to it (Core validates against the
@@ -1249,7 +1269,8 @@ export function useSettings(conversationId: string | undefined, t: Translate, in
     ...group, options: group.options.map((option) => ({ ...option, hint: `${option.hint ?? ""} · ${measurementHint(strategy, (option.choice as { model: ModelChoice }).model)}` })),
   } : group);
   // design-1123 C: an executor-incompatible chat model is not listed (was: toast on pick).
-  return { independentTools: wired?.key === conversationId ? wired?.independentTools : undefined, groups: labeledGroups, model, media, backend, busy, pick, compatible: (choice: Choice) => choice.kind !== "chat" || allowedFor(choice.model, backend),
+  return { independentTools: wired?.key === conversationId ? wired?.independentTools : undefined, groups: labeledGroups, model, media, backend, busy, pick,
+    catalog, retry: () => setReload((n) => n + 1), compatible: (choice: Choice) => choice.kind !== "chat" || allowedFor(choice.model, backend),
     compatibleWith: (choice: Choice, id: string) => choice.kind !== "chat" || allowedFor(choice.model, id), allowed: allowedFor(model, backend), direct, mediaReady: !!found, mediaPending, loadWired, enter, mediaNone: (kind: string) => noneReason(kind), params,
     setParam: (name: string, value: string) => setParams({ ...params, [name]: value }),
     gateFor: (m: ModelChoice | null) => imageGate(m, models), modelHint: strategy && model ? measurementHint(strategy, model) : undefined };

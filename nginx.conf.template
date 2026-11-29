@@ -20,6 +20,15 @@ server {
     index index.html;
     server_tokens off;
 
+    # MUYU-582 V12: JSON catalogs (provider list ~1.25 MB raw, ~30 kB gzipped) and bundles, compressed behind
+    # the ingress too. text/event-stream is not listed, so SSE is never buffered by gzip.
+    gzip on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_types application/json application/javascript text/css image/svg+xml;
+
     location = /healthz {
         access_log off;
         default_type text/plain;

@@ -146,7 +146,7 @@ export function useModelCapability(backend: string | null, providerId: number | 
   latest.current = key;
   const read = async () => {
     if (!key) return undefined;
-    const response = await getPlatformRuntime().http.get<{ data?: Row[] }>("/api/v1/addons/provider/models", { params: { type: "chat", executionBackend: backend } });
+    const response = await getPlatformRuntime().http.get<{ data?: Row[] }>("/api/v1/addons/provider/models", { timeout: 45000, params: { type: "chat", executionBackend: backend } });
     const rows = Array.isArray(response.data?.data) ? response.data.data : [];
     const capability = rows.find((row) => String(row.providerId) === String(providerId) && row.model === model)?.modelCapability;
     if (latest.current === key) setState({ key, capability });

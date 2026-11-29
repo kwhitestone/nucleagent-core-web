@@ -255,3 +255,21 @@ test("V5 compare M3: the mismatch notice tells the user to pick another model be
     assert.match(readFileSync("src/chat-react/islandStringsEn.ts", "utf8"), /engineReselect: "/);
   } finally { await v.close(); }
 });
+
+test("V12: catalog loading / failed are their own states, never 无可用模型; the failed pill retries instead of opening", async () => {
+  let retried = 0;
+  const v = await render({ groups: [{ kind: "executor", options: EXECS }], value: "", catalog: "loading", disabled: true });
+  try {
+    assert.match(v.trigger.textContent!, /chatReact\.modelsLoading/);
+    assert.doesNotMatch(v.trigger.textContent!, /noModels/);
+    await v.rerender({ catalog: "failed", disabled: false, onRetry: () => { retried++; } });
+    assert.match(v.trigger.textContent!, /chatReact\.modelsLoadFailed/);
+    assert.match(v.trigger.getAttribute("aria-label")!, /chatReact\.modelsLoadFailed/);
+    await v.open();
+    assert.equal(retried, 1);
+    assert.equal(v.q("[data-testid=mc-model-menu]")!.hidden, true);
+    assert.equal(v.q("[data-testid=mc-model-empty]"), null, "no 暂无可用的模型");
+    await v.rerender({ catalog: "ready" });
+    assert.match(v.trigger.textContent!, /chatReact\.noModels/, "a real empty catalogue keeps its text");
+  } finally { await v.close(); }
+});

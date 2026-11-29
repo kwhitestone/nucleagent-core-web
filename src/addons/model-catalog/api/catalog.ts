@@ -6,6 +6,10 @@ import type {
   UserVisibleModel,
 } from "@/contracts/model-catalog";
 
+// MUYU-582 V12: catalog bodies are large (provider list ~1.25 MB raw); on a weak link the shared 15 s total timeout
+// cut them mid-body. Read-only GETs, so a longer bound is safe; the global default stays for everything else.
+export const CATALOG_TIMEOUT = 45000;
+
 interface Envelope<T> {
   code?: number;
   message?: string;
@@ -15,7 +19,7 @@ interface Envelope<T> {
 export const modelCatalog: ModelCatalog = {
   async listProviders(): Promise<Provider[]> {
     const response = await getPlatformRuntime().http.get<Envelope<Provider[]>>(
-      "/api/v1/addons/provider",
+      "/api/v1/addons/provider", { timeout: CATALOG_TIMEOUT },
     );
     return response.data?.data ?? [];
   },
@@ -40,7 +44,7 @@ export const modelCatalog: ModelCatalog = {
           const response = await getPlatformRuntime().http.get<Envelope<TypedModel[]> & {
             typesAvailable?: boolean; sortVersion?: string; nextCursor?: string;
           }>("/api/v1/addons/provider/models", {
-            params: cursor ? { ...params, cursor, sortVersion } : params,
+            params: cursor ? { ...params, cursor, sortVersion } : params, timeout: CATALOG_TIMEOUT,
           });
           const page = response.data;
           if (!page?.typesAvailable) return null;

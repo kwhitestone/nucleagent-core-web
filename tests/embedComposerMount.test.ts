@@ -14,6 +14,7 @@ let writes: string[];
 let typed: Record<string, Array<Record<string, unknown>>>;
 let disposeRuntime: () => void;
 let disposeCatalog: () => void;
+let providerFailures = 0;
 const t = (key: string) => key;
 
 before(async () => {
@@ -35,7 +36,7 @@ before(async () => {
   } });
   const { registerModelCatalog } = await vite.ssrLoadModule("/src/contracts/model-catalog.ts");
   disposeCatalog = registerModelCatalog({
-    listProviders: async () => [{ id: 1, name: "provider", isActive: true, config: { models: ["deepseek-v4-1-flash-261017", "doubao-seed-evolving"] } }],
+    listProviders: async () => { if (providerFailures > 0) { providerFailures--; throw new Error("timeout of 15000ms exceeded"); } return [{ id: 1, name: "provider", isActive: true, config: { models: ["deepseek-v4-1-flash-261017", "doubao-seed-evolving"] } }]; },
     listTypedModels: async (type: string) => typed[type] ?? [],
     fetchVisibleModels: async () => [],
   });
@@ -82,7 +83,7 @@ async function mounted(fake: ReturnType<typeof fakeChannel>, create: (payload: R
     island = mountComposer(container, { channel: fake.channel as never, t, locale: "zh-CN", create: create as never, createGeneration: async () => { throw new Error("no media"); } });
   });
   // The island renders after its lazy strings chunk and catalogue reads; under a cold full run that can take seconds.
-  for (let wait = 0; wait < 400 && !(container.querySelector("textarea") && fake.posts.some(([type]) => type === "model")); wait++) await settle();
+  for (let wait = 0; wait < 400 && !(container.querySelector("textarea") && (fake.posts.some(([type]) => type === "model") || container.querySelector("[data-catalog=failed]"))); wait++) await settle();
   await settle();
   return { container, close: async () => { await React.act(async () => island!.unmount()); container.remove(); } };
 }
@@ -161,6 +162,56 @@ test("default model missing from the catalogue: not substituted, send off, model
     await settle();
     assert.equal(fake.submissions.length, 0);
   } finally { await view.close(); }
+});
+
+test("V12 catalog read fails (timeout): 加载失败可重试, not 无可用模型; no default_unavailable; send off with the reason; auto-retry heals", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  providerFailures = 1;
+  const fake = fakeChannel();
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    const pill = () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-model"]')!;
+    const send = () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-send"]')!;
+    await type(view.container, "回复OK");
+    assert.equal(pill().getAttribute("data-catalog"), "failed");
+    assert.equal(pill().textContent!.trim(), "模型加载失败，点击重试", "zh strings (mount loads the island chunk)");
+    assert.doesNotMatch(pill().textContent!, /无可用模型/);
+    assert.equal(pill().disabled, false, "the pill is the retry control");
+    assert.equal(send().disabled, true);
+    assert.equal(send().title, "模型加载失败，点击重试", "send says why it is off");
+    assert.equal(fake.posts.some(([type, p]) => type === "model" && p.status === "default_unavailable"), false, "a failed read is not a missing default");
+    // first automatic retry after 1 s heals
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    for (let wait = 0; wait < 200 && !fake.posts.some(([type]) => type === "model"); wait++) await settle();
+    assert.equal(pill().getAttribute("data-catalog"), "ready");
+    assert.deepEqual(fake.posts.find(([type]) => type === "model")?.[1], { status: "applied", model: { providerId: 1, model: "deepseek-v4-1-flash-261017" } });
+    assert.equal(send().disabled, false);
+  } finally { providerFailures = 0; await view.close(); }
+});
+
+test("V12 a click on the failed pill re-reads at once; retries stop on unmount", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  providerFailures = 1;
+  const fake = fakeChannel();
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    const pill = () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-model"]')!;
+    assert.equal(pill().getAttribute("data-catalog"), "failed");
+    await React.act(async () => pill().click());
+    for (let wait = 0; wait < 200 && !fake.posts.some(([type]) => type === "model"); wait++) await settle();
+    assert.equal(pill().getAttribute("data-catalog"), "ready", "healed well before the 1 s automatic retry");
+    assert.equal(view.container.querySelector('[data-testid="mc-model-menu"]')!.hasAttribute("hidden"), true, "retry does not open the menu");
+  } finally { providerFailures = 0; await view.close(); }
+  providerFailures = 5;
+  const quiet = fakeChannel();
+  const gone = await mounted(quiet, async () => ({ id: "1" }));
+  await gone.close();
+  const left = providerFailures;
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.equal(providerFailures, left, "no read after unmount");
+  providerFailures = 0;
 });
 
 test("ChatApp and the embed composer share one hook; ChatApp keeps autofocus and its props", () => {

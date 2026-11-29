@@ -53,7 +53,8 @@ function EmbedComposer(props: ChatProps & { channel: EmbedComposerChannel; creat
   }).then((created) => ({ id: created.generationId ?? 0, status: "queued", conversationId: created.conversationId }));
   const chat = useChatComposer({ ...props, create, createGeneration, initialModel: EMBED_DEFAULT_MODEL, composerOnly: true, navigate: () => {} });
   const { t, settings, preference, grants, inFlight, start, profilePanel, runtime } = chat;
-  const modelStatus = settings.busy ? null : !settings.model ? "default_unavailable"
+  // V12: no status while the catalog is unread or failed (a failed read is not a missing default).
+  const modelStatus = settings.busy || settings.catalog !== "ready" ? null : !settings.model ? "default_unavailable"
     : settings.model.providerId === EMBED_DEFAULT_MODEL.providerId && settings.model.model === EMBED_DEFAULT_MODEL.model ? "applied" : "user_selected";
   useEffect(() => {
     if (modelStatus) channel.post("model", { status: modelStatus, ...(settings.model ? { model: { providerId: Number(settings.model.providerId), model: settings.model.model } } : {}) });
