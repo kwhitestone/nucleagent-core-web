@@ -57,9 +57,10 @@ function fakeChannel() {
   return {
     submissions, posts, commit: () => release?.(true), abort: () => release?.(false),
     channel: {
-      state: { authenticated: true, hostOrigin: "https://agentia.dev.ndaeweb.com", slot: "s1", userId: "7", awaiting: false },
+      state: { authenticated: true, hostOrigin: "https://agentia.dev.ndaeweb.com", slot: "s1", userId: "7", awaiting: false, chips: [] },
       subscribe: () => () => {},
       onHost: () => () => {},
+      onPrefill: () => () => {},
       post: (type: string, payload: Record<string, unknown>) => void posts.push([type, payload]),
       // Mirrors the real channel: nothing runs until the host commit arrives.
       submit: (submission: Submission) => { submissions.push(submission); return new Promise((resolve, reject) => {
@@ -278,4 +279,113 @@ test("b10 model list: opens scrolled to a row edge with the selected row fully v
     for (const [key, d] of saved) Object.defineProperty(proto, key, d);
     await view.close();
   }
+});
+
+// MUYU-582 V11: prefill writes the draft without focus or send; host chips are read-only; window blur closes menus.
+function v11Channel() {
+  const fake = fakeChannel();
+  let prefill: ((text: string, mode: "replace" | "append") => string | null) | undefined;
+  const listeners = new Set<() => void>();
+  const state = { ...fake.channel.state, chips: [] as Array<{ kind: string; id: string; label: string }> };
+  Object.assign(fake.channel, {
+    state,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => void listeners.delete(listener); },
+    onPrefill: (listener: typeof prefill) => { prefill = listener; return () => { prefill = undefined; }; },
+  });
+  return { ...fake, prefill: (text: string, mode: "replace" | "append") => prefill!(text, mode),
+    chips: (chips: typeof state.chips) => { state.chips = chips; for (const l of [...listeners]) l(); } };
+}
+
+test("V11 prefill: replace/append set the draft, keep the focused element, never send; layout re-measured", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = v11Channel();
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    await type(view.container, "键入的草稿");
+    outside.focus();
+    let result: string | null = "unset";
+    await React.act(async () => { result = fake.prefill("第一行\n第二行", "replace"); });
+    await settle();
+    assert.equal(result, null, "applied");
+    const input = view.container.querySelector("textarea")!;
+    assert.equal(input.value, "第一行\n第二行");
+    assert.equal(document.activeElement, outside, "focus not taken");
+    await React.act(async () => { fake.prefill("语音转写", "append"); });
+    await settle();
+    assert.equal(input.value, "第一行\n第二行\n语音转写", "append joins with one newline");
+    await React.act(async () => { fake.prefill("", "replace"); fake.prefill("只此", "append"); });
+    await settle();
+    assert.equal(input.value, "只此", "append to an empty draft adds no separator");
+    await React.act(async () => { fake.prefill("尾", "append"); fake.prefill("x".repeat(3999), "append"); });
+    await settle();
+    assert.equal(input.value, "只此\n尾", "an append beyond 4000 is refused, draft kept");
+    assert.equal(fake.prefill("x".repeat(3999), "append"), "TEXT_TOO_LONG");
+    assert.equal(document.activeElement, outside);
+    assert.equal(fake.submissions.length, 0, "never sends");
+  } finally { outside.remove(); await view.close(); }
+});
+
+test("V11 context chips: read-only labels (no button, not editable), empty clears, never in the create payload", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = v11Channel();
+  const created: Array<Record<string, unknown>> = [];
+  const view = await mounted(fake, async (payload) => { created.push(payload); return { id: "1" }; });
+  try {
+    await React.act(async () => fake.chips([{ kind: "employee", id: "e1", label: "小王" }, { kind: "knowledge", id: "k1", label: "产品手册" }, { kind: "connector", id: "c1", label: "飞书" }]));
+    await settle();
+    const shelf = view.container.querySelector('[data-testid="mc-context-chips"]')!;
+    assert.ok(shelf, "chips shown");
+    assert.deepEqual([...shelf.querySelectorAll("[data-kind]")].map((n) => `${n.getAttribute("data-kind")}:${n.textContent}`), ["employee:小王", "knowledge:产品手册", "connector:飞书"]);
+    assert.equal(shelf.querySelectorAll("button, input, textarea, [contenteditable], [tabindex]").length, 0, "nothing to edit or remove");
+    await type(view.container, "回复OK");
+    await React.act(async () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-send"]')!.click());
+    await settle();
+    fake.commit();
+    await settle();
+    assert.equal(created.length, 1);
+    assert.doesNotMatch(JSON.stringify(created[0]) + JSON.stringify({ ...fake.submissions[0], run: undefined }), /小王|产品手册|飞书|e1|k1|c1/, "not in any payload");
+    await React.act(async () => fake.chips([]));
+    await settle();
+    assert.equal(view.container.querySelector('[data-testid="mc-context-chips"]'), null, "empty array clears");
+  } finally { await view.close(); }
+});
+
+test("V11 window blur closes open menus, reports inline, keeps the draft", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = v11Channel();
+  const proto = window.HTMLElement.prototype;
+  const rect = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    const height = this.matches("[data-embed]") ? 160 : this.matches(".mc-menu, .mc-tools-panel") ? 382 : 0;
+    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height, width: 0, height, toJSON() {} } as DOMRect;
+  };
+  const layouts = () => fake.posts.filter(([type]) => type === "layout").map(([, p]) => `${p.mode}:${p.height}`);
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    await type(view.container, "草稿不变");
+    for (const open of ['button.mc-round[aria-haspopup="menu"]', '[data-testid="mc-model"]']) {
+      await React.act(async () => view.container.querySelector<HTMLButtonElement>(open)!.click());
+      await settle();
+      assert.equal(layouts().at(-1), "expanded:550", open);
+      const before = fake.posts.length;
+      await React.act(async () => { window.dispatchEvent(new window.FocusEvent("blur")); });
+      await settle();
+      assert.equal(view.container.querySelector(".mc-menu:not([hidden])"), null, `${open} closed`);
+      assert.equal(layouts().at(-1), "inline:160");
+      assert.deepEqual(fake.posts.slice(before).map(([type]) => type), ["layout"], "only layout is posted");
+      assert.equal(view.container.querySelector("textarea")!.value, "草稿不变");
+    }
+  } finally { proto.getBoundingClientRect = rect; await view.close(); }
+});
+
+test("V11 scope: /chat (ChatApp) has no prefill, chips or blur hooks; embed-only CSS for chips", () => {
+  const app = readFileSync("src/chat-react/ChatApp.tsx", "utf8");
+  assert.doesNotMatch(app, /onPrefill|mc-context-chips|addEventListener\("blur"/);
+  const css = readFileSync("src/chat-react/chat.css", "utf8");
+  assert.match(css, /\[data-embed="composer"\] \.mc-context-chips/);
 });

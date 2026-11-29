@@ -9,7 +9,7 @@ import { preloadChatStrategy } from "./chatStrategy";
 import type { IslandStrings } from "./islandStringsZh";
 import type { Conversation, CreateConversationRequest } from "@/addons/conversation/api/types";
 import type { CreateGenerationBody, CreatedGeneration } from "@/addons/conversation/api/media";
-import type { EmbedComposerChannel, Kind } from "@/composables/embedComposerProtocol";
+import { PREFILL_MAX, type EmbedComposerChannel, type Kind } from "@/composables/embedComposerProtocol";
 import { EMBED_DEFAULT_MODEL, createEmbedDraftStore } from "@/composables/embedComposerContract";
 
 /**
@@ -70,7 +70,7 @@ function EmbedComposer(props: ChatProps & { channel: EmbedComposerChannel; creat
           await start({ input: `${t("chatReact.workflowRun")}: ${name}`, toolIds: [toolInvocation.toolId], toolInvocation });
         }} />}
         profile={profilePanel} controls={<>{modelStatus === "default_unavailable" && <p role="status" data-testid="mc-embed-model-unavailable">{t("chatReact.defaultModelUnresolved")}</p>}{preference.error && <p role="alert">{t("chatReact.preferenceError")}</p>}</>}
-        placeholder={t("chatReact.embedPlaceholder")} />
+        placeholder={t("chatReact.embedPlaceholder")} top={<ContextChips channel={channel} />} />
       </ThreadPrimitive.ViewportProvider>
     </AssistantRuntimeProvider>
   );
@@ -84,10 +84,20 @@ function DraftKeeper({ channel }: { channel: EmbedComposerChannel }) {
   const scope = userId && hostOrigin && slot ? { user: userId, origin: `${hostOrigin}#${slot}` } : null;
   const restored = useRef(false);
   useEffect(() => {
-    if (!scope || restored.current) return;
-    restored.current = true;
-    const draft = drafts.load(scope.user, scope.origin);
-    if (draft?.input) aui.composer().setText(draft.input);
+    if (!scope) return;
+    if (!restored.current) {
+      restored.current = true;
+      const draft = drafts.load(scope.user, scope.origin);
+      if (draft?.input) aui.composer().setText(draft.input);
+    }
+    // v3 prefill: registered after the restore, so whichever arrives later wins. Text only: no focus, no send.
+    return channel.onPrefill((value, mode) => {
+      const current = aui.composer().getState().text;
+      const next = mode === "append" && current ? `${current}\n${value}` : value;
+      if ([...next].length > PREFILL_MAX) return "TEXT_TOO_LONG";
+      aui.composer().setText(next);
+      return null;
+    });
   }, [scope?.user, scope?.origin]);
   useEffect(() => {
     if (!scope || !restored.current) return;
@@ -95,6 +105,15 @@ function DraftKeeper({ channel }: { channel: EmbedComposerChannel }) {
     else drafts.clear(scope.user, scope.origin);
   }, [text, scope?.user, scope?.origin]);
   return null;
+}
+
+/** v3 host context chips: display only (no button, no focus stop), never part of any create body. */
+function ContextChips({ channel }: { channel: EmbedComposerChannel }) {
+  const chips = useSyncExternalStore(channel.subscribe, () => channel.state.chips);
+  if (!chips.length) return null;
+  return <div className="mc-chips mc-context-chips" data-testid="mc-context-chips">
+    {chips.map((chip) => <span key={`${chip.kind}:${chip.id}`} className="mc-chip" data-kind={chip.kind} title={chip.label}>{chip.label}</span>)}
+  </div>;
 }
 
 /** Clears a signed-out user's drafts (logout / account switch). */
@@ -122,12 +141,15 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
     const mutation = new MutationObserver(measure);
     mutation.observe(element, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
     element.addEventListener("animationend", measure); // the pop-in animation scales the menu while it runs
+    // 575 V10: a press on the host page only blurs this window; treat it as an outside press (closes open menus).
+    const blur = () => document.body.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    window.addEventListener("blur", blur);
     const off = channel.onHost((kind, payload) => {
       if (kind === "focus") element.querySelector<HTMLTextAreaElement>(".mc-input")?.focus();
       else { element.style.setProperty("--embed-menu-max", `${payload.maxMenuHeight}px`); measure(); } // the open menu resizes to the hint
     });
     measure();
-    return () => { cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); element.removeEventListener("animationend", measure); off(); };
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); element.removeEventListener("animationend", measure); window.removeEventListener("blur", blur); off(); };
   }, [element, channel]);
 }
 

@@ -395,7 +395,7 @@ export type Settings = Pick<ReturnType<typeof useSettings>, "groups" | "model" |
  * empty), Cancel as the stop square while running, and a queue button once there is text during a run.
  */
 /** `controls` is the only way to add to the Controls menu: it renders inside the ModelControls panel, never as a second entry. */
-export function Composer({ t, settings, placeholder, controls, workflow, grants, profile, queue, inFlight, preferenceReady = true, autoFocus = true }: { autoFocus?: boolean; queue?: { failure: SlotFailure | null; reason: string | null; retry(): void }; inFlight?: number; preferenceReady?: boolean; t: Translate; settings: Settings; placeholder: string; controls?: ReactNode; workflow?: ReactNode; grants?: ToolGrants; profile?: ComponentProps<typeof ModelControls>["profile"] }) {
+export function Composer({ t, settings, placeholder, controls, workflow, grants, profile, queue, inFlight, preferenceReady = true, autoFocus = true, top }: { top?: ReactNode; autoFocus?: boolean; queue?: { failure: SlotFailure | null; reason: string | null; retry(): void }; inFlight?: number; preferenceReady?: boolean; t: Translate; settings: Settings; placeholder: string; controls?: ReactNode; workflow?: ReactNode; grants?: ToolGrants; profile?: ComponentProps<typeof ModelControls>["profile"] }) {
   const [section, setSection] = useState<"home" | "files" | "drive" | "preset">("home");
   const menu = useMenu(false, section);
   const aui = useAui();
@@ -470,6 +470,7 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
         {list === "tools" && workflow}
       </div>}
       <ComposerPrimitive.Root>
+        {top}
         <ComposerAttachmentChips t={t} />
         {grants && <ToolGrantChips grants={grants} t={t} skills={!settings.media} />}
         {mismatchText && <p className="mc-hint" role="status" data-testid="mc-engine-blocked">{mismatchText}</p>}

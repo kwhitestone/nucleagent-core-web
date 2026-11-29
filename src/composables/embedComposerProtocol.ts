@@ -1,8 +1,8 @@
 /**
  * MUYU-582 V7 `#/embed/composer` host protocol, contract v2 (WD/design/v7/NUC-CONTRACT.md):
  *
- *   host → Nuc: init, credential, commit, abort, resolve, viewport, focus
- *   Nuc → host: ready, credential-ack, intent, result, failure, resolved, layout, model
+ *   host → Nuc: init, credential, commit, abort, resolve, viewport, focus, prefill (v3), context-chips (v3)
+ *   Nuc → host: ready, credential-ack, intent, result, failure, resolved, layout, model, prefill-ack (v3), context-chips-ack (v3)
  *
  * The native Composer runs inside the iframe; on send Nuc posts `intent` and creates nothing until
  * the host answers `commit` (after its engine task exists) echoing requestId + clientRequestId.
@@ -40,8 +40,18 @@ export interface EmbedComposerDeps {
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   exchange?: (credential: string) => Promise<string | null>;
   uuid?: () => string;
+  delay?: (ms: number) => Promise<void>;
 }
-export interface ChannelState { authenticated: boolean; hostOrigin: string | null; slot: string | null; userId: string | null; awaiting: boolean }
+export type ContextChip = { kind: "employee" | "knowledge" | "connector"; id: string; label: string };
+export interface ChannelState { authenticated: boolean; hostOrigin: string | null; slot: string | null; userId: string | null; awaiting: boolean; chips: ContextChip[] }
+/** Writes host text into the draft (never sends or focuses); returns an error code or null when applied. */
+export type PrefillListener = (text: string, mode: "replace" | "append") => string | null;
+/** v3 limits (NUC-CONTRACT-v3 §2), in code points. */
+export const PREFILL_MAX = 4000;
+const CHIPS_MAX = 10;
+const CHIP_LABEL_MAX = 40;
+// Lookup retries after create while the receipt is not signed yet: 3s in total (575 V10 request 1, option a).
+const RECEIPT_WAITS = [250, 500, 1000, 1250];
 
 /** Host said no before commit (engine refused): nothing was sent, the draft stays. */
 export class EmbedAbortError extends Error {
@@ -63,6 +73,41 @@ const KEYS: Record<string, string[]> = {
   viewport: ["version", "slot", "layout", "maxMenuHeight"],
   focus: ["version", "slot"],
 };
+const V3_KEYS: Record<string, string[]> = {
+  prefill: ["version", "slot", "requestId", "text", "mode"],
+  "context-chips": ["version", "slot", "requestId", "chips"],
+};
+const CHIP_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
+const codepoints = (value: string) => [...value].length;
+
+/** v3 host requests are answered with a code instead of dropped, once the sender is the bound host (ids never echo text). */
+export function embedV3Message(data: unknown): { kind: string; requestId: string | null; payload: Record<string, unknown>; code: string | null } | null {
+  if (!plain(data) || Object.keys(data).length !== 2 || typeof data.type !== "string" || !plain(data.payload)) return null;
+  const kind = data.type.slice(PREFIX.length);
+  if (!data.type.startsWith(PREFIX) || !V3_KEYS[kind]) return null;
+  const payload = data.payload;
+  const requestId = RID.test(String(payload.requestId)) ? payload.requestId as string : null;
+  if (kind === "prefill" ? !requestId : payload.requestId !== undefined && !requestId) return null;
+  const code = (() => {
+    if (Object.keys(payload).some((key) => !V3_KEYS[kind].includes(key)) || !id(payload.slot)) return "INVALID_PAYLOAD";
+    if (payload.version !== 1) return "VERSION_UNSUPPORTED";
+    if (kind === "prefill") {
+      if (typeof payload.text !== "string") return "INVALID_PAYLOAD";
+      if (payload.mode !== "replace" && payload.mode !== "append") return "INVALID_MODE";
+      return codepoints(payload.text) > PREFILL_MAX ? "TEXT_TOO_LONG" : null;
+    }
+    const chips = payload.chips;
+    if (!Array.isArray(chips)) return "INVALID_PAYLOAD";
+    if (chips.length > CHIPS_MAX) return "TOO_MANY_CHIPS";
+    for (const chip of chips) {
+      if (!plain(chip) || Object.keys(chip).length !== 3 || typeof chip.label !== "string" || !chip.label.trim() || !CHIP_ID.test(String(chip.id))) return "INVALID_PAYLOAD";
+      if (!["employee", "knowledge", "connector"].includes(chip.kind as string)) return "UNKNOWN_KIND";
+      if (codepoints(chip.label) > CHIP_LABEL_MAX) return "LABEL_TOO_LONG";
+    }
+    return null;
+  })();
+  return { kind, requestId, payload, code };
+}
 
 const plain = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
@@ -119,11 +164,16 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
   const allowed = allowedHostOrigins(configured);
   const swap = deps.exchange ?? exchange;
   const uuid = deps.uuid ?? (() => crypto.randomUUID());
-  const state: ChannelState = { authenticated: false, hostOrigin: null, slot: null, userId: null, awaiting: false };
+  const delay = deps.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const state: ChannelState = { authenticated: false, hostOrigin: null, slot: null, userId: null, awaiting: false, chips: [] };
   const listeners = new Set<() => void>();
   const hostListeners = new Set<HostListener>();
   let generation = 0;
   let pending: Pending | null = null;
+  let prefill: PrefillListener | null = null;
+  // Prefills that arrived before the composer mounted; applied in order once it listens (the later one wins).
+  let queued: Array<{ requestId: string; text: string; mode: "replace" | "append" }> = [];
+  const applied = new Set<string>();
   // requestIds whose outcome is unknown: sending stays locked until resolve/commit settles them.
   const unsettled = new Set<string>();
 
@@ -144,8 +194,9 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
   const receipt = (lookup: ClientRequestLookup) => ({
     ...(lookup.receipt ? { receipt: lookup.receipt } : {}), ...(lookup.receiptError ? { receiptError: lookup.receiptError } : {}),
   });
-  // A failed conversation/media task still exists: for the host that is "created" (link it, never resend).
-  const existing = (lookup: ClientRequestLookup) => (lookup.status === "created" || lookup.status === "failed") && !!(lookup.conversationId || lookup.generationId);
+  // A failed or still-running (pending) conversation/media task exists: for the host that is "created" (link it, never resend).
+  // Core reports a just-created conversation as pending (executing) with its signed receipt (575 V10 request 1).
+  const existing = (lookup: ClientRequestLookup) => ["created", "failed", "pending"].includes(lookup.status) && !!(lookup.conversationId || lookup.generationId);
 
   const lookupAny = async (requestId: string, clientRequestId: string): Promise<ClientRequestLookup> => {
     const record = load(requestId);
@@ -187,8 +238,14 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
     pending = null;
     if (created && (created.conversationId || created.generationId)) {
       // Read-only lookup for the signed receipt; the resource already exists.
-      let lookup: ClientRequestLookup;
-      try { lookup = await deps.lookup(record.operation, record.clientRequestId); } catch { lookup = { status: "unknown", clientRequestId: record.clientRequestId }; }
+      const read = () => deps.lookup(record.operation, record.clientRequestId).catch((): ClientRequestLookup => ({ status: "unknown", clientRequestId: record.clientRequestId }));
+      let lookup = await read();
+      // Core's receiptError (no signer / identity) is final; anything else is retried briefly, lookup only.
+      for (const ms of RECEIPT_WAITS) {
+        if (!live(gen) || (existing(lookup) && (lookup.receipt || lookup.receiptError))) break;
+        await delay(ms);
+        lookup = await read();
+      }
       if (!live(gen)) return;
       const ok = existing(lookup) ? lookup : { ...lookup, status: "created" as const, ...created, receiptError: lookup.receiptError ?? "receipt_lookup_failed", receipt: undefined };
       report(requestId, ok);
@@ -261,10 +318,39 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
     pending?.reject(new EmbedAbortError("SESSION_CHANGED"));
     pending = null;
     unsettled.clear();
+    queued = [];
+    applied.clear();
+    state.chips = [];
+  };
+
+  const runPrefill = (requestId: string, text: string, mode: "replace" | "append") => {
+    if (applied.has(requestId)) return post("prefill-ack", { requestId, status: "duplicate" });
+    const code = prefill!(text, mode);
+    if (code) return post("prefill-ack", { requestId, status: "rejected", code });
+    applied.add(requestId);
+    post("prefill-ack", { requestId, status: "applied" });
+  };
+
+  const onV3 = (event: MessageEvent, message: NonNullable<ReturnType<typeof embedV3Message>>) => {
+    if (event.origin !== state.hostOrigin) return;
+    const { kind, requestId, payload } = message;
+    const code = message.code ?? (payload.slot !== state.slot ? "SLOT_MISMATCH" : !state.authenticated ? "NOT_AUTHENTICATED" : null);
+    const ack = `${kind}-ack`;
+    if (code) { if (requestId) post(ack, { requestId, status: "rejected", code }); return; }
+    if (kind === "context-chips") {
+      state.chips = (payload.chips as ContextChip[]).map(({ kind, id, label }) => ({ kind, id, label }));
+      changed();
+      if (requestId) post(ack, { requestId, status: "applied" });
+      return;
+    }
+    if (prefill) runPrefill(requestId!, payload.text as string, payload.mode as "replace" | "append");
+    else queued.push({ requestId: requestId!, text: payload.text as string, mode: payload.mode as "replace" | "append" });
   };
 
   const onMessage = (event: MessageEvent) => {
     if (event.source !== window.parent || !allowed.has(event.origin)) return;
+    const v3 = embedV3Message(event.data);
+    if (v3) return onV3(event, v3);
     const message = embedComposerMessage(event.data);
     if (!message) return;
     const { kind, payload } = message;
@@ -273,7 +359,7 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
       if (state.slot !== payload.slot || state.hostOrigin !== event.origin) reset();
       state.slot = payload.slot as string;
       state.hostOrigin = event.origin;
-      post("ready", { requestId: payload.requestId, capabilities: { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true } });
+      post("ready", { requestId: payload.requestId, capabilities: { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true } });
       changed();
       return;
     }
@@ -306,6 +392,14 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
     onMessage,
     subscribe(listener: () => void) { listeners.add(listener); return () => void listeners.delete(listener); },
     onHost(listener: HostListener) { hostListeners.add(listener); return () => void hostListeners.delete(listener); },
+    /** The mounted composer's draft writer; queued prefills are applied on registration. */
+    onPrefill(listener: PrefillListener) {
+      prefill = listener;
+      const waiting = queued;
+      queued = [];
+      for (const item of waiting) runPrefill(item.requestId, item.text, item.mode);
+      return () => { if (prefill === listener) prefill = null; };
+    },
     post(type: "layout" | "model", payload: Record<string, unknown>) { post(type, payload); },
     /** Sends intent and resolves once the host committed and the request was created. */
     submit(submission: Submission): Promise<Created> {

@@ -37,7 +37,7 @@ interface Harness {
 }
 
 async function embedded(run: (h: Harness) => Promise<void>, over: { lookup?: EmbedComposerDeps["lookup"]; seal?: EmbedComposerDeps["seal"]; run?: (id: string) => Promise<{ conversationId?: number; generationId?: number }> } = {},
-  opts: { configured?: string; storage?: Map<string, string>; topLevel?: boolean } = {}) {
+  opts: { configured?: string; storage?: Map<string, string>; topLevel?: boolean; delay?: (ms: number) => Promise<void> } = {}) {
   const sent: Sent[] = [];
   const runs: string[] = [];
   const lookups: string[] = [];
@@ -67,6 +67,7 @@ async function embedded(run: (h: Harness) => Promise<void>, over: { lookup?: Emb
     storage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => void storage.set(key, value), removeItem: (key) => void storage.delete(key) },
     exchange: async (credential) => credential === "good" ? jwt(7) : null,
     uuid: () => (++n === 1 ? RID : RID2),
+    ...(opts.delay ? { delay: opts.delay } : {}),
   };
   const uninstall = installEmbedComposerProtocol(opts.configured ?? HOST, deps);
   const deliver = async (type: string, payload: Record<string, unknown>, origin = HOST, source: unknown = parent) => {
@@ -131,7 +132,7 @@ test("schema is exact: host sends no input; extra keys, wrong version, bad ids a
 test("intent from the native composer; create only after commit; result carries the receipt", async () => {
   await embedded(async (h) => {
     await handshake(h);
-    assert.deepEqual(h.last("ready")!.capabilities, { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true });
+    assert.deepEqual(h.last("ready")!.capabilities, { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true });
     const send = h.submit();
     await settle();
     assert.deepEqual(h.last("intent"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, title: "回复OK", kind: "chat",
@@ -321,4 +322,129 @@ test("tokenUserId reads only a positive userId claim", () => {
   assert.equal(tokenUserId(jwt(7)), "7");
   assert.equal(tokenUserId("x"), null);
   assert.equal(tokenUserId(jwt(0)), null);
+});
+
+// MUYU-582 V11 contract v3: host → Nuc prefill (text only, never sends/focuses) and read-only context chips.
+const RIDP = "pppppppppppppppp-0001";
+const RIDP2 = "pppppppppppppppp-0002";
+const ack = (h: Harness, type: string) => h.sent.filter((m) => m.type === `nucleagent:embed-${type}-ack`).map((m) => m.payload);
+
+test("V11 prefill: applied once per requestId (duplicate acked, not rewritten); queued until the composer listens", async () => {
+  await embedded(async (h) => {
+    await handshake(h);
+    assert.deepEqual(h.last("ready")!.capabilities, { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true });
+    const writes: string[] = [];
+    await h.deliver("prefill", { requestId: RIDP, text: "第一行\n第二行", mode: "replace" });
+    assert.deepEqual(ack(h, "prefill"), [], "no composer yet: queued, not acked");
+    const off = embedComposerChannel()!.onPrefill((text, mode) => { writes.push(`${mode}:${text}`); return null; });
+    await settle();
+    assert.deepEqual(writes, ["replace:第一行\n第二行"]);
+    await h.deliver("prefill", { requestId: RIDP2, text: "追加", mode: "append" });
+    await h.deliver("prefill", { requestId: RIDP2, text: "追加", mode: "append" });
+    assert.deepEqual(writes, ["replace:第一行\n第二行", "append:追加"]);
+    assert.deepEqual(ack(h, "prefill"), [
+      { version: 1, slot: "s1", requestId: RIDP, status: "applied" },
+      { version: 1, slot: "s1", requestId: RIDP2, status: "applied" },
+      { version: 1, slot: "s1", requestId: RIDP2, status: "duplicate" },
+    ]);
+    assert.ok(!h.types().includes("intent"), "prefill never sends");
+    off();
+  });
+});
+
+test("V11 prefill rejected without writing: unauthenticated, slot, version, too long, bad mode, extra key; wrong origin dropped", async () => {
+  await embedded(async (h) => {
+    await h.deliver("init", { hostOrigin: HOST, requestId: "r0" });
+    const writes: string[] = [];
+    embedComposerChannel()!.onPrefill((text) => { writes.push(text); return null; });
+    await h.deliver("prefill", { requestId: RIDP, text: "x", mode: "replace" });
+    await h.deliver("credential", { requestId: "r0", ucToken: "good" });
+    await h.deliver("prefill", { requestId: "pppppppppppppppp-0003", text: "x", mode: "replace", slot: "other" });
+    await h.deliver("prefill", { requestId: "pppppppppppppppp-0004", text: "x", mode: "replace", version: 2 });
+    await h.deliver("prefill", { requestId: "pppppppppppppppp-0005", text: "字".repeat(4001), mode: "replace" });
+    await h.deliver("prefill", { requestId: "pppppppppppppppp-0006", text: "x", mode: "prepend" });
+    await h.deliver("prefill", { requestId: "pppppppppppppppp-0007", text: "x", mode: "replace", send: true });
+    await h.deliver("prefill", { requestId: "pppppppppppppppp-0008", text: "x", mode: "replace" }, "https://evil.test");
+    assert.deepEqual(writes, []);
+    assert.deepEqual(ack(h, "prefill").map((p) => `${p.requestId}:${p.status}:${p.code}`), [
+      `${RIDP}:rejected:NOT_AUTHENTICATED`,
+      "pppppppppppppppp-0003:rejected:SLOT_MISMATCH",
+      "pppppppppppppppp-0004:rejected:VERSION_UNSUPPORTED",
+      "pppppppppppppppp-0005:rejected:TEXT_TOO_LONG",
+      "pppppppppppppppp-0006:rejected:INVALID_MODE",
+      "pppppppppppppppp-0007:rejected:INVALID_PAYLOAD",
+    ]);
+    assert.doesNotMatch(JSON.stringify(ack(h, "prefill")), /字|"text"/, "rejections never echo the text");
+    // A rejected id may be retried and applied later.
+    await h.deliver("prefill", { requestId: RIDP, text: "ok", mode: "replace" });
+    assert.deepEqual(writes, ["ok"]);
+  });
+  // Unconfigured origins and the top-level window: nothing is installed, nothing answers.
+  await embedded(async (h) => { await h.deliver("prefill", { requestId: RIDP, text: "x", mode: "replace" }); assert.deepEqual(h.sent, []); assert.equal(embedComposerChannel(), null); }, {}, { configured: "" });
+  await embedded(async (h) => { await h.deliver("prefill", { requestId: RIDP, text: "x", mode: "replace" }); assert.deepEqual(h.sent, []); }, {}, { topLevel: true });
+});
+
+test("V11 context chips: display state only; empty clears; unknown kind, too many, long label rejected (state kept)", async () => {
+  await embedded(async (h) => {
+    await handshake(h);
+    const chips = [{ kind: "employee", id: "e1", label: "小王" }, { kind: "knowledge", id: "k1", label: "产品手册" }, { kind: "connector", id: "c1", label: "飞书" }];
+    await h.deliver("context-chips", { requestId: RIDP, chips });
+    assert.deepEqual(embedComposerChannel()!.state.chips, chips);
+    await h.deliver("context-chips", { requestId: "pppppppppppppppp-0010", chips: [{ kind: "robot", id: "r", label: "x" }] });
+    await h.deliver("context-chips", { requestId: "pppppppppppppppp-0011", chips: Array.from({ length: 11 }, (_, i) => ({ kind: "employee", id: `e${i}`, label: "x" })) });
+    await h.deliver("context-chips", { requestId: "pppppppppppppppp-0012", chips: [{ kind: "employee", id: "e", label: "长".repeat(41) }] });
+    await h.deliver("context-chips", { chips: [{ kind: "employee", id: "e", label: "x", extra: 1 }] });
+    assert.deepEqual(embedComposerChannel()!.state.chips, chips, "rejections keep the shown chips");
+    await h.deliver("context-chips", { chips: [] });
+    assert.deepEqual(embedComposerChannel()!.state.chips, []);
+    assert.deepEqual(ack(h, "context-chips").map((p) => `${p.requestId}:${p.status}:${p.code}`), [
+      `${RIDP}:applied:undefined`,
+      "pppppppppppppppp-0010:rejected:UNKNOWN_KIND",
+      "pppppppppppppppp-0011:rejected:TOO_MANY_CHIPS",
+      "pppppppppppppppp-0012:rejected:LABEL_TOO_LONG",
+    ], "no requestId → no ack");
+    // A new slot starts with no chips.
+    await h.deliver("init", { hostOrigin: HOST, requestId: "r1", slot: "s2" });
+    assert.deepEqual(embedComposerChannel()!.state.chips, []);
+  });
+});
+
+test("V11 receipt wait: result waits (≤3s, lookup only) for the signed receipt before reporting created", async () => {
+  let calls = 0;
+  await embedded(async (h) => {
+    await handshake(h);
+    h.submit();
+    await settle();
+    await h.deliver("commit", commit());
+    for (let i = 0; i < 10 && !h.last("result"); i++) await settle();
+    assert.equal(calls, 3);
+    assert.deepEqual(h.last("result"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "created", conversationId: "1627", receipt: "late" });
+    assert.equal(h.runs.length, 1, "created once");
+  }, { lookup: async (_o, id) => (++calls < 3 ? { status: "pending", clientRequestId: id } : { status: "created", clientRequestId: id, conversationId: 1627, receipt: "late" }) },
+  { delay: async () => {} });
+  // Never signed within the budget: created + receiptError as before, after the bounded waits.
+  const waits: number[] = [];
+  await embedded(async (h) => {
+    await handshake(h);
+    h.submit();
+    await settle();
+    await h.deliver("commit", commit());
+    for (let i = 0; i < 10 && !h.last("result"); i++) await settle();
+    assert.equal(h.last("result")!.receiptError, "receipt_lookup_failed");
+    assert.ok(waits.reduce((a, b) => a + b, 0) <= 3000, `waited ${waits}`);
+  }, { lookup: async (_o, id) => ({ status: "pending", clientRequestId: id }) }, { delay: async (ms) => void waits.push(ms) });
+});
+
+test("V11 receipt root cause: a just-created conversation looks up as pending + receipt; result carries it at once", async () => {
+  let calls = 0;
+  await embedded(async (h) => {
+    await handshake(h);
+    h.submit();
+    await settle();
+    await h.deliver("commit", commit());
+    assert.equal(calls, 1, "no wait needed");
+    assert.deepEqual(h.last("result"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "created", conversationId: "1627", receipt: "signed" });
+    await h.deliver("resolve", { requestId: RID, clientRequestId: RID, seal: false });
+    assert.deepEqual(h.last("resolved"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "created", conversationId: "1627", receipt: "signed" }, "existing resource: created, link it");
+  }, { lookup: async (_o, id) => { calls++; return { status: "pending", clientRequestId: id, conversationId: 1627, receipt: "signed" }; } }, { delay: async () => {} });
 });
