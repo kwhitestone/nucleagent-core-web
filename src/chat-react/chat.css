@@ -644,8 +644,7 @@
 .mc-examples button { position: relative; display: block; border: 0; border-radius: 12px; overflow: hidden; padding: 0; cursor: pointer; }
 .mc-examples img { display: block; width: 100%; aspect-ratio: 2.2; object-fit: cover; }
 .mc-examples span { position: absolute; inset: auto 0 0; text-align: left; color: white; background: linear-gradient(transparent,#0009); padding: 14px 8px 6px; }
-.mc-add { position: static; }
-.mc-add > .mc-menu { bottom: calc(100% + 6px); max-height: min(38dvh,350px); }
+.mc-add > .mc-menu { bottom: calc(100% + 8px); max-height: min(38dvh,350px); }
 .mc-add hr { border: 0; border-top: 1px solid var(--border); margin: 4px; }
 .mc-add [aria-checked=true] { background: var(--bg-brand-soft); }
 .mc-mode-chip { display: inline-flex; align-items: center; background: var(--bg-fill); border-radius: 999px; }
@@ -666,10 +665,9 @@
 
 .mc-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-/* Anchor both levels of the add menu to the top edge of the composer. */
 .mc-add > .mc-menu, .mc-tools-panel {
   width: 380px;
-  max-width: 100%;
+  max-width: calc(100vw - 40px);
   max-height: min(500px, 52dvh);
   border: 1px solid var(--border);
   border-radius: 20px;
@@ -684,7 +682,7 @@
 .mc-catalog-entry::after { content: "›"; font-size: 18px; }
 .mc-mode-chip { color: var(--bg-card); background: var(--fg-primary); }
 .mc-tools-panel {
-  position: absolute; z-index: 20; bottom: calc(100% + 7px); left: 0;
+  position: absolute; z-index: 20; bottom: calc(100% + 8px); left: 0;
   box-sizing: border-box; margin: 0; overflow-y: auto; padding: 12px;
 }
 .mc-list-back, .mc-grant-foot button, .mc-grant-tag {
@@ -730,15 +728,22 @@
 .mc-skill-chips .mc-chip-remove { display: block; padding: 3px 5px; font-size: 16px; }
 @media (max-width: 600px) { .mc-grant-tag .mc-chip-name { max-width: 42vw; } }
 
+@media (max-width: 520px) {
+  [data-embed="composer"] .mc-toolbar { flex-wrap: wrap; }
+  [data-embed="composer"] .mc-toolbar > .mc-model-picker { order: -1; flex: 0 0 100%; display: flex; justify-content: flex-end; }
+}
+
 /* MUYU-582 V7 /embed/composer: dvh is the iframe's own height there, so menus follow the host's viewport hint. */
 /* V8: the -8px keeps the gap above the composer inside the space the host grows the iframe by. */
 [data-embed="composer"] .mc-add > .mc-menu,
 [data-embed="composer"] .mc-model-picker > .mc-menu,
-[data-embed="composer"] .mc-tools-panel { max-height: calc(var(--embed-menu-max, 350px) - 8px); }
+[data-embed="composer"] .mc-controls > .mc-menu,
+[data-embed="composer"] .mc-tools-panel { max-height: min(420px, calc(var(--embed-menu-max, 350px) - 8px)); }
 [data-embed="composer"] .mc-grants { max-height: 236px; }
-/* b10: one scroll area per popover; the cap goes to the list, search/heading/executor stay fixed. */
-[data-embed="composer"] .mc-model-picker > .mc-menu { overflow: hidden; }
-[data-embed="composer"] .mc-tools-panel:not([hidden]) { overflow: hidden; display: flex; flex-direction: column; }
+[data-embed="composer"] .mc-model-picker > .mc-menu { overflow: auto; }
+[data-embed="composer"] .mc-tools-panel:not([hidden]) { overflow: auto; display: flex; flex-direction: column; }
+[data-embed="composer"] .mc-model-picker > .mc-menu, [data-embed="composer"] .mc-controls > .mc-menu { position: absolute; left: auto; right: 0; bottom: calc(100% + 8px); width: min(320px, 70vw); max-width: none; border-radius: 12px; }
+[data-embed="composer"] .mc-scrim, [data-embed="composer"] .mc-grab { display: none; }
 [data-embed="composer"] .mc-model-picker > .mc-menu > *, [data-embed="composer"] .mc-tools-panel > * { flex: none; }
 [data-embed="composer"] .mc-tools-panel > .mc-list-back { align-self: flex-start; }
 [data-embed="composer"] .mc-model-picker .mc-list, [data-embed="composer"] .mc-tools-panel .mc-grants { flex: 0 1 auto; min-height: 0; }
@@ -749,8 +754,9 @@
 [data-embed="composer"] .mc-examples { max-height: 160px; }
 /* Original home card is 720×160: the composer keeps that floor, toolbar on its bottom edge. */
 [data-embed="composer"] .mc-composer { min-height: 160px; display: flex; flex-direction: column; }
-[data-embed="composer"] .mc-composer > :last-child { flex: 1; display: flex; flex-direction: column; }
+[data-embed="composer"] .mc-composer > form { flex: 1; display: flex; flex-direction: column; }
 [data-embed="composer"] .mc-toolbar { margin-top: auto; }
+[data-embed="composer"] .mc-dropzone > .mc-hint { display: block; }
 /* V11 host context chips: read-only labels above the input. */
 [data-embed="composer"] .mc-context-chips .mc-chip { padding: 4px 10px; cursor: default; user-select: none; }
 [data-embed="composer"] .mc-context-chips .mc-chip[data-kind] { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; line-height: 22px; }

@@ -130,17 +130,17 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
       frame = requestAnimationFrame(() => {
         // Popovers open upwards out of the island box, so scrollHeight misses them: measure their rects (V8).
         const open = [...element.querySelectorAll<HTMLElement>(".mc-menu:not([hidden]), .mc-tools-panel:not([hidden])")];
-        const mode = !open.length ? "inline" : window.innerWidth <= 520 ? "fullscreen" : "expanded";
-        const popover = Math.max(0, ...open.map((node) => node.getBoundingClientRect().height));
-        const height = Math.min(900, Math.max(80, Math.ceil(element.getBoundingClientRect().height + (open.length ? popover + 8 : 0))));
-        const next = `${mode}:${height}`;
-        if (next !== last) { last = next; channel.post("layout", { mode, height }); }
+        const top = element.getBoundingClientRect().top + (parseFloat(element.style.paddingTop) || 0);
+        element.style.paddingTop = `${Math.max(0, ...open.map((node) => top - node.getBoundingClientRect().top))}px`;
+        const height = Math.min(900, Math.max(80, Math.ceil(element.getBoundingClientRect().height)));
+        const next = `${height}`;
+        if (next !== last) { last = next; channel.post("layout", { mode: "inline", height }); }
       });
     };
     const resize = new ResizeObserver(measure);
     resize.observe(element);
     const mutation = new MutationObserver(measure);
-    mutation.observe(element, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+    mutation.observe(element, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "open"] });
     element.addEventListener("animationend", measure); // the pop-in animation scales the menu while it runs
     // 575 V10: a press on the host page only blurs this window; treat it as an outside press (closes open menus).
     const blur = () => document.body.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));

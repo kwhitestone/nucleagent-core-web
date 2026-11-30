@@ -294,7 +294,7 @@ test("/chat, /c/:id and agentia:embed-start stay as they were; /embed/composer s
 });
 
 // MUYU-582 V8: upward popovers were drawn at y<0 and the layout height ignored them (NUC-REQUEST-582).
-test("V8 layout: expanded height = composer + open popover rect + 8 (80–900); Esc and an outside press return inline", async () => {
+test("popover layout reserves normal flow above the trigger without covering host headings; Esc and outside release it", async () => {
   typed = { chat: [DEFAULT] };
   response = backend;
   const fake = fakeChannel();
@@ -303,8 +303,9 @@ test("V8 layout: expanded height = composer + open popover rect + 8 (80–900); 
   let menuHeight = 382;
   // jsdom has no layout: the island is 160 tall, an open menu menuHeight tall (scrollHeight would miss it).
   proto.getBoundingClientRect = function (this: HTMLElement) {
-    const height = this.matches("[data-embed]") ? 160 : this.matches(".mc-menu, .mc-tools-panel") ? menuHeight : 0;
-    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height, width: 0, height, toJSON() {} } as DOMRect;
+    const height = this.matches("[data-embed]") ? 160 + (parseFloat(this.style.paddingTop) || 0) : this.matches(".mc-menu, .mc-tools-panel") ? menuHeight : 0;
+    const top = this.matches(".mc-menu, .mc-tools-panel") ? 120 + (parseFloat(this.closest<HTMLElement>("[data-embed]")?.style.paddingTop ?? "") || 0) - height : 0;
+    return { x: 0, y: top, top, left: 0, right: 0, bottom: top + height, width: 0, height, toJSON() {} } as DOMRect;
   };
   const layouts = () => fake.posts.filter(([type]) => type === "layout").map(([, p]) => `${p.mode}:${p.height}`);
   const view = await mounted(fake, async () => ({ id: "1" }));
@@ -313,7 +314,8 @@ test("V8 layout: expanded height = composer + open popover rect + 8 (80–900); 
     const plus = view.container.querySelector<HTMLButtonElement>('button.mc-round[aria-haspopup="menu"]')!;
     await React.act(async () => plus.click());
     await settle();
-    assert.equal(layouts().at(-1), "expanded:550");
+    assert.equal(layouts().at(-1), "inline:422");
+    assert.equal(view.container.style.paddingTop, "262px");
     await React.act(async () => { plus.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await settle();
     assert.equal(layouts().at(-1), "inline:160");
@@ -323,7 +325,7 @@ test("V8 layout: expanded height = composer + open popover rect + 8 (80–900); 
     const model = view.container.querySelector<HTMLButtonElement>('[data-testid="mc-model"]')!;
     await React.act(async () => model.click());
     await settle();
-    assert.equal(layouts().at(-1), "expanded:900", "clamped to 900");
+    assert.equal(layouts().at(-1), "inline:900", "clamped to 900");
     await React.act(async () => { document.body.dispatchEvent(new window.Event("pointerdown", { bubbles: true })); });
     await settle();
     assert.equal(layouts().at(-1), "inline:160", "an outside press (transparent area) closes and reports inline");
@@ -331,7 +333,7 @@ test("V8 layout: expanded height = composer + open popover rect + 8 (80–900); 
   } finally { proto.getBoundingClientRect = rect; await view.close(); }
 });
 
-test("V8 embed styles: bottom-anchored root, 160 floor, menus bounded by --embed-menu-max only; /chat CSS and copy unchanged", async () => {
+test("embed styles: bottom-anchored root, bounded scrollable menus and 160 floor; /chat CSS and copy unchanged", async () => {
   const view = readFileSync("src/addons/conversation/views/EmbedComposer.vue", "utf8");
   assert.match(view, /\.embed-composer \{ height: 100%; display: flex; flex-direction: column; justify-content: flex-end;/);
   const css = readFileSync("src/chat-react/chat.css", "utf8");
@@ -339,11 +341,10 @@ test("V8 embed styles: bottom-anchored root, 160 floor, menus bounded by --embed
   for (const sel of [".mc-add > .mc-menu", ".mc-model-picker > .mc-menu", ".mc-tools-panel"]) {
     assert.ok(embed.includes(`[data-embed="composer"] ${sel}`), sel);
   }
-  assert.match(embed, /max-height: calc\(var\(--embed-menu-max, 350px\) - 8px\)/);
+  assert.match(embed, /max-height: min\(420px, calc\(var\(--embed-menu-max, 350px\) - 8px\)\)/);
   assert.match(embed, /\[data-embed="composer"\] \.mc-composer \{ min-height: 160px;/);
-  // b10: one scroll area per popover; the model list and the tools list take the cap, their frames never scroll.
-  assert.match(embed, /\[data-embed="composer"\] \.mc-model-picker > \.mc-menu \{ overflow: hidden; \}/);
-  assert.match(embed, /\[data-embed="composer"\] \.mc-tools-panel:not\(\[hidden\]\) \{ overflow: hidden; display: flex; flex-direction: column; \}/);
+  assert.match(embed, /\[data-embed="composer"\] \.mc-model-picker > \.mc-menu \{ overflow: auto; \}/);
+  assert.match(embed, /\[data-embed="composer"\] \.mc-tools-panel:not\(\[hidden\]\) \{ overflow: auto; display: flex; flex-direction: column; \}/);
   assert.match(embed, /\[data-embed="composer"\] \.mc-model-picker \.mc-list, \[data-embed="composer"\] \.mc-tools-panel \.mc-grants \{ flex: 0 1 auto; min-height: 0; \}/);
   for (const rule of embed.split("\n").filter((line) => line.includes("{"))) assert.match(rule, /^\[data-embed="composer"\]/, rule);
   assert.match(css, /\.mc-menu \{\n  position: absolute;\n  bottom: calc\(100% \+ 8px\);/);
@@ -469,8 +470,9 @@ test("V11 window blur closes open menus, reports inline, keeps the draft", async
   const proto = window.HTMLElement.prototype;
   const rect = proto.getBoundingClientRect;
   proto.getBoundingClientRect = function (this: HTMLElement) {
-    const height = this.matches("[data-embed]") ? 160 : this.matches(".mc-menu, .mc-tools-panel") ? 382 : 0;
-    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height, width: 0, height, toJSON() {} } as DOMRect;
+    const height = this.matches("[data-embed]") ? 160 + (parseFloat(this.style.paddingTop) || 0) : this.matches(".mc-menu, .mc-tools-panel") ? 382 : 0;
+    const top = this.matches(".mc-menu, .mc-tools-panel") ? 120 + (parseFloat(this.closest<HTMLElement>("[data-embed]")?.style.paddingTop ?? "") || 0) - height : 0;
+    return { x: 0, y: top, top, left: 0, right: 0, bottom: top + height, width: 0, height, toJSON() {} } as DOMRect;
   };
   const layouts = () => fake.posts.filter(([type]) => type === "layout").map(([, p]) => `${p.mode}:${p.height}`);
   const view = await mounted(fake, async () => ({ id: "1" }));
@@ -479,7 +481,7 @@ test("V11 window blur closes open menus, reports inline, keeps the draft", async
     for (const open of ['button.mc-round[aria-haspopup="menu"]', '[data-testid="mc-model"]']) {
       await React.act(async () => view.container.querySelector<HTMLButtonElement>(open)!.click());
       await settle();
-      assert.equal(layouts().at(-1), "expanded:550", open);
+      assert.equal(layouts().at(-1), "inline:422", open);
       const before = fake.posts.length;
       await React.act(async () => { window.dispatchEvent(new window.FocusEvent("blur")); });
       await settle();

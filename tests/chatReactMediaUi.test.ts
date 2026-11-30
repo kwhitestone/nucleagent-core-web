@@ -162,6 +162,9 @@ test("composer tools keep draft and audio parameters across menu, keyboard and c
     await React.act(async () => (document.activeElement as HTMLButtonElement).click());
     assert.ok(view.container.querySelector(".mc-composer .mc-workflow"));
     assert.equal(view.container.querySelector("form form"), null);
+    assert.equal(view.container.querySelector(".mc-tools-panel")!.parentElement, more().parentElement);
+    await React.act(async () => view.container.querySelector(".mc-tools-panel input")!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    assert.equal(more().getAttribute("aria-expanded"), "false");
     const details = view.container.querySelector<HTMLDetailsElement>(".mc-workflow")!;
     assert.equal(details.open, false, "the audio form stays folded until asked for");
     await React.act(async () => { details.open = true; details.dispatchEvent(new window.Event("toggle")); });
@@ -175,6 +178,10 @@ test("composer tools keep draft and audio parameters across menu, keyboard and c
     await view.click("chatReact.toolGrant");
     assert.equal(inputs()[1]!.value, "Cherry");
     assert.equal(view.container.querySelector<HTMLTextAreaElement>("textarea")!.value, "草稿保持");
+    await React.act(async () => view.container.querySelector("textarea")!.dispatchEvent(new window.Event("pointerdown", { bubbles: true })));
+    assert.ok(view.container.querySelector<HTMLDivElement>(".mc-tools-panel")!.hidden);
+    await React.act(async () => more().click());
+    await view.click("chatReact.toolGrant");
     await React.act(async () => view.container.querySelector(".mc-workflow form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
     assert.deepEqual(submitted, [{ toolId: 37, revision: "7", arguments: { input: "你好", voice: "Cherry" } }]);
     await React.act(async () => window.dispatchEvent(new window.Event(SESSION_CHANGE_EVENT)));

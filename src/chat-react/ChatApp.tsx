@@ -467,16 +467,6 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
           <span>{settings.media?.kind === "video" && "▷ "}{title}</span>
         </button>)}</div>}
       <div className="mc-composer">
-      {grants && toolsOpen !== null && <div ref={tools} className="mc-tools-panel" role="region" aria-label={t(list === "skills" ? "chatReact.skills" : "chatReact.toolGrant")} hidden={!toolsOpen} onKeyDown={event => {
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeTools(); }
-      }}>
-        <button type="button" className="mc-list-back" onClick={openMenu}>‹ {t("common.back")}</button>
-        <div className="mc-tools-heading"><strong>{t(list === "skills" ? "chatReact.skills" : "chatReact.toolGrant")}</strong><button type="button" className="mc-icon-btn" aria-label={t("chatReact.closeTools")} onClick={closeTools}><CrossMark /></button></div>
-        <PagedList key={list} toolList={list === "tools"} list={grants[list]} editable={grants.editable} t={t}
-          toggle={list === "skills" ? grants.toggleSkill : grants.toggle}
-          search={t(list === "skills" ? "chatReact.searchSkills" : "chatReact.searchTools")} />
-        {list === "tools" && workflow}
-      </div>}
       <ComposerPrimitive.Root>
         {top}
         <ComposerAttachmentChips t={t} />
@@ -506,10 +496,12 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
           {settings.direct ? <DirectMediaFields direct={settings.direct} params={settings.params} setParam={settings.setParam} t={t} frame={!hasImage} /> : !settings.mediaPending && <p>{t("chatReact.mediaUnavailable")}</p>}
         </div>}
 
+      </ComposerPrimitive.Root>
         <div className="mc-toolbar">
           <div className="mc-model mc-add" ref={menu.root} onBlur={event => {
             if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) menu.setOpen(false);
           }} onKeyDown={event => {
+            if (toolsOpen) return;
             if (event.key === "Escape" && menu.open) { event.preventDefault(); event.stopPropagation(); menu.close(); }
             else if (event.key === "Tab") menu.setOpen(false);
             else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
@@ -518,6 +510,16 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
             }
           }}>
             <button ref={menu.trigger} type="button" className="mc-round" aria-label={t("chatReact.addTools")} title={t("chatReact.addTools")} aria-haspopup="menu" aria-expanded={menu.open} aria-controls={menuId} onClick={() => menu.open ? menu.close() : openMenu()}><PlusMark /></button>
+            {grants && toolsOpen !== null && <div ref={tools} className="mc-tools-panel" role="region" aria-label={t(list === "skills" ? "chatReact.skills" : "chatReact.toolGrant")} hidden={!toolsOpen} onKeyDown={event => {
+              if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeTools(); }
+            }}>
+              <button type="button" className="mc-list-back" onClick={openMenu}>‹ {t("common.back")}</button>
+              <div className="mc-tools-heading"><strong>{t(list === "skills" ? "chatReact.skills" : "chatReact.toolGrant")}</strong><button type="button" className="mc-icon-btn" aria-label={t("chatReact.closeTools")} onClick={closeTools}><CrossMark /></button></div>
+              <PagedList key={list} toolList={list === "tools"} list={grants[list]} editable={grants.editable} t={t}
+                toggle={list === "skills" ? grants.toggleSkill : grants.toggle}
+                search={t(list === "skills" ? "chatReact.searchSkills" : "chatReact.searchTools")} />
+              {list === "tools" && workflow}
+            </div>}
             <div id={menuId} role="menu" className="mc-menu" hidden={!menu.open} aria-label={t("chatReact.addTools")}>
               {section !== "home" && item("common.back", () => setSection("home"))}
               {section === "drive" && <CloudFiles t={t} close={menu.close} />}
@@ -564,7 +566,6 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
             <ComposerPrimitive.Cancel className="mc-send mc-send--stop" data-testid="mc-stop" aria-label={t("chatReact.stop")} title={t("chatReact.stop")}><StopMark /></ComposerPrimitive.Cancel>
           )}
         </div>
-      </ComposerPrimitive.Root>
       </div>
       <p className="mc-hint">{t("chatReact.hint")}</p>
       {!settings.media && settings.modelHint && <p className="mc-hint" role="status">{settings.modelHint}</p>}
