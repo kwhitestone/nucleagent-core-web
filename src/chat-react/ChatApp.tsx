@@ -451,9 +451,12 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
   }) : undefined;
   const preferenceBlocked = !settings.media && !preferenceReady;
   // MUYU-582 V12: send off while the catalog is not ready says why (embed: no model until it loads).
-  const catalogText = settings.catalog === "failed" ? t("chatReact.modelsLoadFailed") : settings.catalog === "loading" ? t("chatReact.modelsLoading") : undefined;
+  // V13: a ready but empty chat catalogue says so too (embed send stays off; /chat falls back to the server default).
+  const catalogText = settings.catalog === "failed" ? t("chatReact.modelsLoadFailed") : settings.catalog === "loading" ? t("chatReact.modelsLoading")
+    : !settings.media && !settings.groups.some((g) => g.kind === "chat" && g.options.some((o) => !o.unavailable)) ? t("chatReact.modelsEmpty") : undefined;
   const blocked = preferenceBlocked || settings.busy || visionBlocked || full || mismatch || (!!settings.media && (running || !settings.direct
     || !directMediaReady(settings.direct, settings.params ?? {}, input)));
+  const sendReason = mismatchText ?? (blocked ? catalogText : undefined);
   return (
     <ComposerPrimitive.AttachmentDropzone className="mc-dropzone">
       {settings.media && <div className="mc-examples">{examples.map(([title, image, video], i) =>
@@ -547,7 +550,7 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
           <ModelMenu catalog={settings.catalog} onRetry={settings.retry} mode={settings.media?.kind} t={t} groups={settings.groups} value={settings.media ? choiceValue(settings.media) : settings.model ? choiceValue({ kind: "chat", model: settings.model }) : ""}
             backend={settings.backend} disabled={settings.busy || running} onPick={settings.pick} hasImage={hasImage} compatible={settings.compatible} compatibleWith={settings.compatibleWith} />
           {actions[0] !== "stop" && (
-            <ComposerPrimitive.Send className={running ? "mc-round" : "mc-send"} data-testid="mc-send" disabled={blocked} aria-label={sendLabel} title={mismatchText ?? (blocked ? catalogText : undefined) ?? sendLabel}><SendMark /></ComposerPrimitive.Send>
+            <ComposerPrimitive.Send className={running ? "mc-round" : "mc-send"} data-testid="mc-send" disabled={blocked} aria-label={sendLabel} aria-description={sendReason} title={sendReason ?? sendLabel}><SendMark /></ComposerPrimitive.Send>
           )}
           {actions.includes("stop") && (
             <ComposerPrimitive.Cancel className="mc-send mc-send--stop" data-testid="mc-stop" aria-label={t("chatReact.stop")} title={t("chatReact.stop")}><StopMark /></ComposerPrimitive.Cancel>

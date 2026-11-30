@@ -15,6 +15,7 @@ let typed: Record<string, Array<Record<string, unknown>>>;
 let disposeRuntime: () => void;
 let disposeCatalog: () => void;
 let providerFailures = 0;
+let providerReads = 0;
 const t = (key: string) => key;
 
 before(async () => {
@@ -36,7 +37,7 @@ before(async () => {
   } });
   const { registerModelCatalog } = await vite.ssrLoadModule("/src/contracts/model-catalog.ts");
   disposeCatalog = registerModelCatalog({
-    listProviders: async () => { if (providerFailures > 0) { providerFailures--; throw new Error("timeout of 15000ms exceeded"); } return [{ id: 1, name: "provider", isActive: true, config: { models: ["deepseek-v4-1-flash-261017", "doubao-seed-evolving"] } }]; },
+    listProviders: async () => { providerReads++; if (providerFailures > 0) { providerFailures--; throw new Error("timeout of 15000ms exceeded"); } return [{ id: 1, name: "provider", isActive: true, config: { models: ["deepseek-v4-1-flash-261017", "doubao-seed-evolving"] } }]; },
     listTypedModels: async (type: string) => typed[type] ?? [],
     fetchVisibleModels: async () => [],
   });
@@ -180,6 +181,7 @@ test("V12 catalog read fails (timeout): 加载失败可重试, not 无可用模�
     assert.equal(pill().disabled, false, "the pill is the retry control");
     assert.equal(send().disabled, true);
     assert.equal(send().title, "模型加载失败，点击重试", "send says why it is off");
+    assert.equal(send().getAttribute("aria-description"), "模型加载失败，点击重试", "read out, not only on hover");
     assert.equal(fake.posts.some(([type, p]) => type === "model" && p.status === "default_unavailable"), false, "a failed read is not a missing default");
     // first automatic retry after 1 s heals
     await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -188,6 +190,36 @@ test("V12 catalog read fails (timeout): 加载失败可重试, not 无可用模�
     assert.deepEqual(fake.posts.find(([type]) => type === "model")?.[1], { status: "applied", model: { providerId: 1, model: "deepseek-v4-1-flash-261017" } });
     assert.equal(send().disabled, false);
   } finally { providerFailures = 0; await view.close(); }
+});
+
+test("V13 catalog read succeeds but is empty: pill 无可用模型, send off says 暂无可用的模型，请联系管理员 (title + aria-description)", async () => {
+  typed = { chat: [] };
+  response = backend;
+  const fake = fakeChannel();
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    const send = () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-send"]')!;
+    await type(view.container, "回复OK");
+    const pill = view.container.querySelector<HTMLButtonElement>('[data-testid="mc-model"]')!;
+    assert.equal(pill.getAttribute("data-catalog"), "ready");
+    assert.match(pill.textContent!, /无可用模型/);
+    assert.equal(send().disabled, true);
+    assert.equal(send().title, "暂无可用的模型，请联系管理员");
+    assert.equal(send().getAttribute("aria-description"), "暂无可用的模型，请联系管理员");
+  } finally { await view.close(); }
+});
+
+test("V13 typing never re-reads the catalogue or brings back 正在加载模型…", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = fakeChannel();
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    const reads = providerReads;
+    const pill = () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-model"]')!;
+    for (const text of ["回", "回复", "回复OK"]) { await type(view.container, text); await settle(); assert.equal(pill().getAttribute("data-catalog"), "ready"); }
+    assert.equal(providerReads, reads);
+  } finally { await view.close(); }
 });
 
 test("V12 a click on the failed pill re-reads at once; retries stop on unmount", async () => {
