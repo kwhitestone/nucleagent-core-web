@@ -24,7 +24,7 @@ import { BINDINGS_EVENT, offered, ToolGrantChips, PagedList, useToolGrants, type
 import { DirectMediaFields } from "./DirectMediaFields";
 import { StoredMediaPreview } from "./StoredMediaPreview";
 import { guardMediaSend } from "./mediaPolicy";
-import { directMediaRequest, directMediaTool, directMediaReady, mediaDefaults, mediaFrames, type DirectMedia, type Wired } from "./workflowParams";
+import { directMediaRequest, directMediaTool, directMediaReady, mediaDefaults, mediaFrames, frameHint, type DirectMedia, type Wired } from "./workflowParams";
 import { listToolCatalogPages } from "@/addons/conversation/api/toolCatalog";
 import { createGeneration, listGenerations, type CreateGenerationBody, type CreatedGeneration } from "@/addons/conversation/api/media";
 import { MEDIA_KINDS, requestParams } from "@/addons/conversation/registry";
@@ -150,7 +150,7 @@ export function useChatComposer(props: ChatProps) {
   // MUYU-365 exp98: the first composer images are the job's owned frames; a missing frame is said on send.
   const media = (direct: DirectMedia, input: string, files: readonly ConversationAttachment[] = []) => {
     const frames = mediaFrames(direct, files);
-    if (frames.missing) { toast.warning(t("chatReact.mediaFrameHint")); throw new Error(t("chatReact.mediaFrameHint")); }
+    if (frames.missing) { const hint = t(frameHint(direct)); toast.warning(hint); throw new Error(hint); }
     const request = directMediaRequest(direct, { ...settings.params, ...frames.params }, input);
     const { kind, model } = settings.media!;
     return { ...request, toolInvocation: { ...request.toolInvocation, generation: { kind, model: model.model, providerId: Number(model.providerId) } }, files: files.filter((file) => !frames.used.includes(file.id)) };

@@ -1,4 +1,4 @@
-import { workflowFields, mediaImageField, type DirectMedia } from "./workflowParams";
+import { workflowFields, mediaImageField, frameHint, type DirectMedia } from "./workflowParams";
 import type { Translate } from "./ChatApp";
 import { ParameterField } from "./ParameterField";
 
@@ -19,7 +19,7 @@ export function DirectMediaFields({ direct, params = {}, setParam, t, frame }: {
   const advanced = fields.filter(([name]) => !primary(name));
   const frames = frame && required.some(name => direct.schema.inputSchema.properties[name]?.["x-owned-image"]);
   return <>
-    {frames && <p className="mc-media-note">{t("chatReact.mediaFrameHint")}</p>}
+    {frames && <p className="mc-media-note">{t(frameHint(direct))}</p>}
     {shown.length > 0 && <div className="mc-media-fields">{shown.map(field)}</div>}
     {advanced.length > 0 && <details className="mc-media-advanced"><summary>{t("chatReact.mediaAdvanced")}</summary><div className="mc-media-fields">{advanced.map(field)}</div></details>}
   </>;
