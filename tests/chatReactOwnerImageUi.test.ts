@@ -84,7 +84,19 @@ test("only well-formed image attachments can become frames; others are left as a
   const frames = mediaFrames(direct, [{ id: "../x", mimeType: "image/png" }, { id: "svg", mimeType: "text/plain" }, { id: "ok", mimeType: "image/png" }]);
   assert.deepEqual(frames, { params: { first_frame_url: "storage-image:ok" }, used: ["ok"], missing: "last_frame_url" });
   const view = await fixture();
-  try { assert.match(view.container.textContent!, /chatReact.mediaFrameHint/, "the panel says how to add the frame"); } finally { await view.close(); }
+  try { assert.match(view.container.textContent!, /chatReact.mediaFramesHint/, "a two-frame model asks for the first and the last frame"); } finally { await view.close(); }
+});
+// MUYU-409 close-1130: the hint follows the schema — one owned frame asks for the first frame only, two ask for both.
+test("frame hint names the last frame only when the schema requires it", async () => {
+  const { frameHint } = await vite.ssrLoadModule("/src/chat-react/workflowParams.ts");
+  const one = { ...schema, inputSchema: { ...schema.inputSchema, required: ["prompt", "first_frame_url"] } };
+  assert.equal(frameHint({ toolId: 789, schema, prompt: "prompt" }), "chatReact.mediaFramesHint");
+  assert.equal(frameHint({ toolId: 789, schema: one, prompt: "prompt" }), "chatReact.mediaFrameHint");
+  const zh = (await vite.ssrLoadModule("/src/chat-react/islandStringsZh.ts")).ZH_STRINGS;
+  const en = (await vite.ssrLoadModule("/src/chat-react/islandStringsEn.ts")).EN_STRINGS;
+  assert.equal(zh.mediaFramesHint, "请用 + 依次添加首帧和尾帧图片");
+  assert.match(en.mediaFramesHint, /first and last frames/);
+  assert.equal(zh.mediaFrameHint, "请用 + 添加首帧图片");
 });
 test("account changes discard pending owner lists and release both frame selections", async () => {
   let resolve!: (value: unknown) => void;

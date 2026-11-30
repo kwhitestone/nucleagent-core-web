@@ -14,7 +14,7 @@ export const ZH_STRINGS = {
     upstream: "上游",
     availabilityUnprobed: "未探测",
     mediaNone: "暂无已接通的模型",
-    mediaTextOnly: "只能用文字描述生成，请先移除附件", mediaUpstream: "上游暂不可用", mediaFrameHint: "请用 + 添加首帧图片", mediaAdvanced: "高级",
+    mediaTextOnly: "只能用文字描述生成，请先移除附件", mediaUpstream: "上游暂不可用", mediaFrameHint: "请用 + 添加首帧图片", mediaFramesHint: "请用 + 依次添加首帧和尾帧图片", mediaAdvanced: "高级",
     visionBlocked: "该模型不支持图片输入，请换支持图片的模型", visionBlockedHint: "不支持图片输入，无法发送图片。", visionUnverified: "该模型暂未验证识图", visionUnverifiedHint: "该模型暂未验证识图（{name}），可能无法识图。",
     visionSwitchTo: "请在模型菜单换成支持图片的模型：{models}。", visionNoAlternative: "暂无已验证支持图片的可用模型。",
     workflow: "音频工具", workflowChoose: "请选择", workflowRun: "执行",

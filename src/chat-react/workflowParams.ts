@@ -147,6 +147,8 @@ export function workflowFormInvocation(toolId: number, schema: WorkflowSchema, p
 /** Required owned-image fields (first/last frame): filled from the composer's image attachments, never typed. */
 const ownedFields = (direct: DirectMedia) => (direct.schema.inputSchema.required ?? []).filter((name) => direct.schema.inputSchema.properties[name]?.["x-owned-image"]);
 const pendingFrame = "storage-image:pending";
+/** MUYU-409: the "+" hint asks for the last frame too when the schema requires two frames. */
+export const frameHint = (direct: DirectMedia) => ownedFields(direct).length > 1 ? "chatReact.mediaFramesHint" : "chatReact.mediaFrameHint";
 
 /** MUYU-365 exp98: the composer's images in order become the frames; `missing` names the first frame still needed. */
 export function mediaFrames(direct: DirectMedia, files: readonly { id: string; mimeType?: string }[]) {
