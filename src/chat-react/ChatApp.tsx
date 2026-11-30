@@ -115,7 +115,6 @@ export function useChatComposer(props: ChatProps) {
   const legacy = profileRequest(profile, profileScope, "");
   const preset = presetFields(capability.view, params, legacy);
   const turn = preset.fields as Fields;
-  const stale = preset.stale && capability.loaded;
   const selectionNow = useRef({ legacy, params, capability });
   selectionNow.current = { legacy, params, capability };
   const wrap = <R,>(send: (fields: Fields) => Promise<R>, fields: Fields) => sendWithSelection(send, fields, {
@@ -127,6 +126,8 @@ export function useChatComposer(props: ChatProps) {
   const shownId = pending ? pending.profileId : storedProfileId;
   const shown = preference.catalog.find((row) => row.id === shownId && TIERS.includes(row.id));
   const shownName = shown ? tierName(shown, t) : undefined;
+  // MUYU-582: a saved tier Core disables is named and warned, never silently swapped (its turn sends none of it).
+  const stale = preset.stale && capability.loaded || shown?.enabled === false;
   const profilePanel = PROFILE_UI_ENABLED && (preference.catalog.some((row) => TIERS.includes(row.id)) || preference.error) ? {
     name: shownName, stale,
     page: <ProfileControls t={t} rows={preference.catalog} selected={shownId} saving={!!pending} rolledBack={preference.rolledBack} error={preference.error && !pending}

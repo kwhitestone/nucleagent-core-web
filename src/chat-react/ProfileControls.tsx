@@ -6,14 +6,14 @@ import type { Translate } from "./ChatApp";
 /**
  * design-1123 A: the preset radios the 「思考」 pill opens (exp104 S1/S3 kept: choosing saves at once, saving disables the
  * group with a spinner, a failed save says what the server kept).
- * MUYU-365 p0c40 v2 (user 2026-11-26): only 快速（低） / 深度思考（高）, with their real mapped level; Core's off/default (and any
- * other) rows are not shown and nothing is made up. A disabled tier says Core's reason on its own line. A saved id that is
+ * MUYU-582 (user-approved, ← MUYU-578): 关闭思考 / 快速（低） / 深度思考（高） in that order, each with its real mapped level (off
+ * has none); Core's default (and any other) rows are not shown and nothing is made up. A disabled tier says Core's reason on its own line. A saved id that is
  * not listed highlights nothing (never replaced for the user). `stale` = the current preset no longer fits the model.
  */
-export const TIERS = ["quick", "thinking"];
+export const TIERS = ["off", "quick", "thinking"];
 /** Tier label with the row's real level, e.g. 深度思考（中） when Core maps it to medium. */
 export const tierName = (row: ProfileRow, t: Translate) => {
-  const level = row.params?.thinkingLevel || row.params?.reasoningEffort;
+  const level = TIERS.indexOf(row.id) && (row.params?.thinkingLevel || row.params?.reasoningEffort);
   return t(`chatReact.tier_${row.id}`) + (level ? `（${t(`chatReact.effort${cap(level)}`)}）` : "");
 };
 export default function ProfileControls({ t, rows, selected, saving, rolledBack, error, stale, staleReason, onChange, onRetry }: {

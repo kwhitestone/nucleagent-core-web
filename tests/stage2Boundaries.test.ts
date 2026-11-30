@@ -181,7 +181,9 @@ test("a stale preset (unverified level / hidden declaration) sends only profileI
       assert.equal(composer.profile?.stale, true);
       assert.equal(composer.profile?.name, "chatReact.tier_quick（chatReact.effortOff）", "the choice stays, named with the level it actually carries");
       await ui.send();
-      assert.deepEqual(Object.keys(creates[0]!).filter((k) => /effort|profile|modelParams|modelSelection/i.test(k)), ["profileId"]);
+      // MUYU-582: a preset whose level is off and not live-closed sends nothing off-like (not even its profileId, which
+      // would run that preset's own effort); other stale presets still send profileId (design1123Preset).
+      assert.deepEqual(Object.keys(creates[0]!).filter((k) => /effort|profile|modelParams|modelSelection/i.test(k)), []);
     } finally { await ui.unmount(); }
   }
   presetParams = undefined;

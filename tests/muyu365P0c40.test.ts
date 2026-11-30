@@ -68,32 +68,35 @@ async function picker(rows: unknown[], selected = "") {
   return { container, radios, picked, names: radios.map((r) => r.querySelector(".mc-menu-text")!.textContent), close: () => React.act(async () => root.unmount()) };
 }
 
-test("RED p0c40-1: every executor lists only 快速（低） / 深度思考（高), never 默认 or 关闭, Core's reason on its own line", async () => {
+// MUYU-582: the user approved 关闭思考 as the first tier (Core's off row, disabled with its reason until verified).
+test("RED p0c40-1: every executor lists 关闭思考 / 快速（低） / 深度思考（高), never 默认, Core's reason on its own line", async () => {
   const withDefault = [{ id: "default", displayName: "默认", enabled: true }, ...codex];
   for (const rows of [codex, claudeCode, geminiCli, withDefault]) {
     const v = await picker(rows);
     try {
-      assert.deepEqual(v.names, ["快速（低）", "深度思考（高）"]);
-      const tiers = rows.filter((row) => row.id === "quick" || row.id === "thinking");
+      assert.deepEqual(v.names, ["关闭思考", "快速（低）", "深度思考（高）"]);
+      const tiers = rows.filter((row) => ["off", "quick", "thinking"].includes(row.id));
       assert.deepEqual(v.radios.map((r) => r.disabled), tiers.map((row) => !row.enabled));
       tiers.forEach((row, i) => {
         const why = v.radios[i]!.querySelector("[data-testid=mc-preset-reason]")?.textContent ?? "";
         if (row.enabled) assert.equal(why, "");
         else assert.equal(why, row.reason, `row ${row.id} says Core's reason verbatim`);
       });
-      assert.doesNotMatch(v.container.textContent!, /默认|关闭/);
+      assert.doesNotMatch(v.container.textContent!, /默认/);
       assert.doesNotMatch(v.container.innerHTML, /nativeParam|reasoning\.effort|reasoningEffort|thinkingLevel|unverified|unsupported/);
     } finally { await v.close(); }
   }
 });
 
-test("RED p0c40-1: a saved off/default highlights nothing and is not replaced; choosing saves Core's id", async () => {
-  for (const saved of ["off", "default", ""]) {
+test("RED p0c40-1: a saved default highlights nothing and is not replaced; a saved off is checked; choosing saves Core's id", async () => {
+  const v0 = await picker(codex, "off");
+  try { assert.deepEqual(v0.radios.map((r) => r.getAttribute("aria-checked")), ["true", "false", "false"]); } finally { await v0.close(); }
+  for (const saved of ["default", ""]) {
     const v = await picker(codex, saved);
     try {
       assert.equal(v.radios.filter((r) => r.getAttribute("aria-checked") === "true").length, 0, saved);
       assert.deepEqual(v.picked, []);
-      await React.act(async () => v.radios[1]!.click());
+      await React.act(async () => v.radios[2]!.click());
       assert.deepEqual(v.picked, ["thinking"]);
     } finally { await v.close(); }
   }

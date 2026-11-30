@@ -78,8 +78,11 @@ export function presetFields<T extends Legacy>(view: SelectionView, params: Reco
   if (!protocol) return { fields: turnFields(view, null, legacy), stale: false };
   const level = params.thinkingLevel ?? null;
   const picked = selectionRequest(view, { protocol, level: level as Level | null });
-  if (picked.modelSelection) return { fields: { modelSelection: picked.modelSelection }, stale: false };
-  return { fields: typeof legacy === "object" && legacy.profileId ? { profileId: legacy.profileId } : "" as const, stale: true };
+  // MUYU-582: off (Core's enabled off row carries responses + off) goes out only as profileId + modelSelection with the
+  // live revision; not live-closed it is stale and sends nothing off-like — never profileId alone, never a lower level.
+  const off = level === "off";
+  if (picked.modelSelection) return { fields: { ...off && legacy as object, ...picked }, stale: false };
+  return { fields: !off && (legacy as { profileId?: string }).profileId ? { profileId: (legacy as { profileId: string }).profileId } : "" as const, stale: true };
 }
 
 /** MUYU-365 GAP G-2: why a stale preset is not usable — Core's own reason on the protocol, else on the level; none if usable or undeclared. */
@@ -140,7 +143,8 @@ export async function sendWithSelection<R>(send: (fields: Fields) => Promise<R>,
 type Row = { providerId: number; model: string; modelCapability?: unknown };
 /** The exact model's declaration for the actual backend (same route as the catalog, plus executionBackend). */
 export function useModelCapability(backend: string | null, providerId: number | undefined, model: string | undefined) {
-  const key = backend && providerId && model ? `${backend}:${providerId}:${model}` : "";
+  // The session is part of the key: another account never reuses this account's declaration.
+  const key = backend && providerId && model ? `${getPlatformRuntime().getSessionVersion()}:${backend}:${providerId}:${model}` : "";
   const [state, setState] = useState<{ key: string; capability?: unknown }>();
   const latest = useRef(key);
   latest.current = key;

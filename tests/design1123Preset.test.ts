@@ -80,9 +80,9 @@ test("the 思考 pill opens the preset radios directly: no root rows, no protoco
     assert.equal(view.container.querySelector("[data-testid^=mc-ctl-]"), null);
     assert.equal(view.container.querySelector("[data-testid=mc-effort-page],[data-testid=mc-protocol-page],[data-testid=mc-level-page]"), null);
     const radios = [...menu.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]")];
-    assert.deepEqual(radios.map((r) => r.querySelector(".mc-menu-text")!.textContent), ["chatReact.tier_quick（chatReact.effortMedium）", "chatReact.tier_thinking（chatReact.effortHigh）"], "MUYU-365 p0c40 v2: only the two tiers, no 默认/关闭");
+    assert.deepEqual(radios.map((r) => r.querySelector(".mc-menu-text")!.textContent), ["chatReact.tier_off", "chatReact.tier_quick（chatReact.effortMedium）", "chatReact.tier_thinking（chatReact.effortHigh）"], "MUYU-582: 关闭思考 first, no 默认");
     assert.equal(radios.filter((r) => r.getAttribute("aria-checked") === "true").length, 0, "nothing chosen = nothing checked");
-    await React.act(async () => radios[1]!.click());
+    await React.act(async () => radios[2]!.click());
     assert.deepEqual(view.picked, ["thinking"]);
   } finally { await React.act(async () => view.root.unmount()); }
 });

@@ -75,10 +75,11 @@ test("the label states the real mapped level: Core's 深度思考 at medium is s
   try { assert.equal(v.texts()[1], "深度思考（中）"); } finally { await v.close(); }
 });
 
-test("a server-provided off row is not shown, even when enabled", async () => {
-  const off = { id: "off", displayName: "关闭", enabled: true, params: { reasoningEffort: "off" } };
+// MUYU-582: Core's off row is listed first as 关闭思考 (no level suffix); its enabled flag is Core's.
+test("a server-provided off row is listed first as 关闭思考", async () => {
+  const off = { id: "off", displayName: "关闭", enabled: true, params: { reasoningEffort: "none" } };
   const v = await render([off, ...core(true)]);
-  try { assert.deepEqual(v.texts(), ["快速（低）", "深度思考（高）"]); } finally { await v.close(); }
+  try { assert.deepEqual(v.texts(), ["关闭思考", "快速（低）", "深度思考（高）"]); } finally { await v.close(); }
 });
 
 test("legacy saved long-context is not shown and nothing is checked in its place", async () => {
