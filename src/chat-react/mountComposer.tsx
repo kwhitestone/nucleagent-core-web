@@ -166,13 +166,19 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
     };
     const placeV4 = (area: Safe) => {
       const node = element.querySelector<HTMLElement>(POPOVERS);
-      if (open && open.node !== node) { release(open.node); unpin(); open = null; }
-      if (!open) {
-        const r = element.getBoundingClientRect();
-        base = { x: r.left, y: r.top, w: r.width, h: r.height };
-        inline = { w: window.innerWidth, h: Math.min(900, Math.max(80, Math.ceil(r.height))) };
+      if (!node) {
+        if (open) { release(open.node); unpin(); open = null; }
+        // Measured only while the frame is inline: an expanded frame would put the bottom-anchored island elsewhere.
+        if (!last.includes('"expanded"')) {
+          const r = element.getBoundingClientRect();
+          base = { x: r.left, y: r.top, w: r.width, h: r.height };
+          inline = { w: window.innerWidth, h: Math.min(900, Math.max(80, Math.ceil(r.height))) };
+        }
+        send({ mode: "inline", height: inline.h });
+        return;
       }
-      if (!node) { send({ mode: "inline", height: inline.h }); return; }
+      // Another menu or a sub-page replaced the open one: the island stays pinned until the host acks the new rect.
+      if (open && open.node !== node) { release(open.node); open = { node, lock: {}, basis: 0, shown: false, u: open.u }; last = ""; }
       // Inline-box coordinates: offsets from the island plus where the island sits in the inline box.
       const now = element.getBoundingClientRect();
       const origin = { top: now.top - base.y, left: now.left - base.x };

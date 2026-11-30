@@ -665,6 +665,21 @@ test("layoutV4 R1: inline while waiting is not an ack; host-initiated inline clo
     assert.equal(menu.dataset.embedPending, undefined, "no flicker while the host follows");
     await host({ layout: "expanded", maxMenuHeight: 300, safeArea: safe(3, 500) });
     await settle();
+    // A sub-page (skills/tools) replaces the open menu: the island stays pinned (no jump), the new rect waits for its ack.
+    const pinned = view.container.style.top;
+    const panel = Object.assign(document.createElement("div"), { className: "mc-tools-panel" });
+    await React.act(async () => { menu.parentElement!.append(panel); menu.hidden = true; });
+    await settle();
+    assert.equal(view.container.style.top, pinned, "island does not jump while the host re-expands");
+    assert.equal(panel.dataset.embedPending, "true", "sub-page hidden until acked");
+    assert.equal(layouts().at(-1)!.mode, "expanded");
+    await host({ layout: "expanded", maxMenuHeight: 300, safeArea: safe(3, 500) });
+    await settle();
+    assert.equal(panel.dataset.embedPending, undefined, "sub-page shown on its ack");
+    await React.act(async () => { panel.remove(); menu.hidden = false; });
+    await settle();
+    await host({ layout: "expanded", maxMenuHeight: 300, safeArea: safe(3, 500) });
+    await settle();
     // Parent-document Esc / outside press / same-seq rejection: the host collapses on its own.
     const outside = document.createElement("button");
     document.body.append(outside);
