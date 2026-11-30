@@ -535,8 +535,8 @@ test("layoutV4: no paddingTop/scrollIntoView; expanded + popoverRect 8px from ï¼
   proto.scrollIntoView = function () { if (this.matches("[data-embed]")) scrolls.push(1); };
   const box = (top: number, left: number, width: number, height: number) => ({ x: left, y: top, top, left, right: left + width, bottom: top + height, width, height, toJSON() {} }) as DOMRect;
   proto.getBoundingClientRect = function (this: HTMLElement) {
-    if (this.matches("[data-embed]")) return box(0, 0, 720, 186);
-    if (this.matches(".mc-round[aria-haspopup=menu]")) return box(130, 12, 32, 32);
+    if (this.matches("[data-embed]")) return box(1, 0, 720, 185);
+    if (this.matches(".mc-round[aria-haspopup=menu]")) return box(131, 12, 32, 32);
     if (this.matches(".mc-menu, .mc-tools-panel")) return box(0, 0, 380, 300);
     return box(0, 0, 0, 0);
   };
@@ -551,8 +551,8 @@ test("layoutV4: no paddingTop/scrollIntoView; expanded + popoverRect 8px from ï¼
     await settle();
     const open = layouts().at(-1)!;
     assert.equal(open.mode, "expanded");
-    assert.equal(open.height, 186, "inline height unchanged by the menu");
-    assert.deepEqual(open.popoverRect, { x: 12, y: 170, w: 380, h: 300, basis: 1 }, "below ï¼‹ by 8px, left-aligned");
+    assert.equal(open.height, 185, "inline height unchanged by the menu");
+    assert.deepEqual(open.popoverRect, { x: 12, y: 171, w: 380, h: 300, basis: 1 }, "below ï¼‹ by 8px, left-aligned");
     assert.equal(view.container.style.paddingTop, "", "never grows the document flow");
     assert.deepEqual(scrolls, [], "never scrolls the host");
     const menu = view.container.querySelector<HTMLElement>(".mc-add > .mc-menu")!;
@@ -560,17 +560,18 @@ test("layoutV4: no paddingTop/scrollIntoView; expanded + popoverRect 8px from ï¼
     await host({ layout: "expanded", maxMenuHeight: 300, safeArea: { top: -200, bottom: 600, left: 8, right: 712, seq: 1 } });
     await settle();
     assert.equal(menu.dataset.embedPending, undefined, "shown after ack");
-    assert.equal(menu.style.top, "170px");
+    assert.equal(menu.style.top, "170px", "fixed inside the island (its own box): 8px under ï¼‹");
+    assert.equal(view.container.style.top, "1px", "pinned where it sat (bottom-anchored island 1px below the frame top): zero shift");
     await React.act(async () => { plus.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await settle();
-    assert.deepEqual(layouts().at(-1), { mode: "inline", height: 186 });
+    assert.deepEqual(layouts().at(-1), { mode: "inline", height: 185 });
     assert.equal(document.activeElement, plus);
     await React.act(async () => plus.click());
     await settle();
     assert.equal(layouts().at(-1)!.mode, "expanded");
     await React.act(async () => { window.dispatchEvent(new window.FocusEvent("blur")); });
     await settle();
-    assert.deepEqual(layouts().at(-1), { mode: "inline", height: 186 }, "a host press closes it");
+    assert.deepEqual(layouts().at(-1), { mode: "inline", height: 185 }, "a host press closes it");
     assert.ok(layouts().every((p) => p.mode !== "fullscreen"));
   } finally { proto.getBoundingClientRect = rect; proto.scrollIntoView = scroll; await view.close(); }
 });

@@ -123,7 +123,7 @@ export type Fields = Legacy | { modelSelection: ModelSelection };
  * single-slot queue never parks it; the caller's existing failure path shows its message and keeps the draft.
  */
 export async function sendWithSelection<R>(send: (fields: Fields) => Promise<R>, fields: Fields, ctl: { refetch(): Promise<Fields>; reset(): void; t: Translate }): Promise<R> {
-  // MUYU-582: a blocked off (unread/loading/disabled) arrives as an Error carrying Core's reason; it is never sent.
+  // MUYU-582: a blocked off (unread/loading/disabled) arrives as an Error; it is never sent (Core's reason shows on the pill).
   if (fields instanceof Error) throw fields;
   for (let attempt = 0; ; attempt++) {
     try { return await send(fields); } catch (error) {

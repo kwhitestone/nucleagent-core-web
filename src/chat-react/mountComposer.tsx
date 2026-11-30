@@ -144,7 +144,9 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
     let last = "";
     let frame = 0;
     let safe: Safe | null = null;
+    const focus = window.HTMLElement.prototype.focus; // shortcut: document-wide while v4 is on; this iframe document is the composer only
     let inline = { w: 0, h: 0 };
+    let base = { x: 0, y: 0, w: 0, h: 0 }; // the island's own rect inside the inline box (bottom-anchored, so y may be > 0)
     let open: { node: HTMLElement; lock: Grow; basis: number; shown: boolean; u: { x: number; y: number } } | null = null;
     const send = (payload: Record<string, unknown>) => {
       const key = JSON.stringify(payload);
@@ -160,17 +162,20 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
       if (!open) return;
       open.shown = true;
       open.node.removeAttribute("data-embed-pending");
-      Object.assign(element.style, { position: "fixed", left: `${-open.u.x}px`, top: `${-open.u.y}px`, width: `${inline.w}px`, height: `${inline.h}px` });
+      Object.assign(element.style, { position: "fixed", left: `${base.x - open.u.x}px`, top: `${base.y - open.u.y}px`, width: `${base.w}px`, height: `${base.h}px` });
     };
     const placeV4 = (area: Safe) => {
       const node = element.querySelector<HTMLElement>(POPOVERS);
       if (open && open.node !== node) { release(open.node); unpin(); open = null; }
       if (!open) {
         const r = element.getBoundingClientRect();
-        inline = { w: r.width, h: Math.min(900, Math.max(80, Math.ceil(r.height))) };
+        base = { x: r.left, y: r.top, w: r.width, h: r.height };
+        inline = { w: window.innerWidth, h: Math.min(900, Math.max(80, Math.ceil(r.height))) };
       }
       if (!node) { send({ mode: "inline", height: inline.h }); return; }
-      const origin = element.getBoundingClientRect();
+      // Inline-box coordinates: offsets from the island plus where the island sits in the inline box.
+      const now = element.getBoundingClientRect();
+      const origin = { top: now.top - base.y, left: now.left - base.x };
       const trigger = node.parentElement!.querySelector<HTMLElement>("[aria-haspopup]")!;
       const t = trigger.getBoundingClientRect();
       Object.assign(node.style, { maxHeight: "", width: "" });
@@ -178,7 +183,7 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
       const p = placePopover({ top: t.top - origin.top, bottom: t.bottom - origin.top, left: t.left - origin.left, right: t.right - origin.left }, area,
         { w: Math.max(node.offsetWidth, r.width), h: Math.max(node.offsetHeight, r.height) }, !node.closest(".mc-add"), inline, open?.lock);
       if (!p) { outsidePress(); trigger.focus(); return; } // its side has no row left: close, focus back to the trigger
-      Object.assign(node.style, { position: "fixed", left: `${p.x}px`, top: `${p.y}px`, right: "auto", bottom: "auto", margin: "0", width: `${p.w}px`, maxHeight: `${p.h}px` });
+      Object.assign(node.style, { position: "fixed", left: `${p.x - base.x}px`, top: `${p.y - base.y}px`, right: "auto", bottom: "auto", margin: "0", width: `${p.w}px`, maxHeight: `${p.h}px` });
       open ??= { node, lock: {}, basis: 0, shown: false, u: { x: 0, y: 0 } };
       open.lock = { ...p.grow, ...open.lock };
       if (send({ mode: "expanded", height: inline.h, popoverRect: { x: p.x, y: p.y, w: p.w, h: p.h, basis: area.seq } })) {
@@ -211,7 +216,11 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
       if (kind === "focus") return void element.querySelector<HTMLTextAreaElement>(".mc-input")?.focus();
       element.style.setProperty("--embed-menu-max", `${payload.maxMenuHeight}px`); // the open menu resizes to the hint
       const area = payload.safeArea as Safe | undefined;
-      if (area && !safe) Object.assign(element.style, { paddingTop: "", transform: "translate(0)" }); // fixed popovers: inline-box coordinates
+      if (area && !safe) {
+        Object.assign(element.style, { paddingTop: "", transform: "translate(0)" }); // fixed popovers: inline-box coordinates
+        // Menus focus their first item while the frame is still inline-sized; that must never scroll the host (§4.1).
+        window.HTMLElement.prototype.focus = function (options?: FocusOptions) { focus.call(this, { ...options, preventScroll: true }); };
+      }
       if (area && area.seq >= (safe?.seq ?? 0)) safe = area; // an older seq only acks
       if (safe && open) {
         const seq = area?.seq ?? open.basis;
@@ -222,7 +231,7 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
       measure();
     });
     measure();
-    return () => { cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); element.removeEventListener("animationend", measure); window.removeEventListener("blur", outsidePress); off(); };
+    return () => { window.HTMLElement.prototype.focus = focus; cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); element.removeEventListener("animationend", measure); window.removeEventListener("blur", outsidePress); off(); };
   }, [element, channel]);
 }
 
