@@ -224,7 +224,7 @@ test("V5 narrow (real-browser find): the tail follows the closest look-alike so 
   assert.deepEqual(splitName("deepseek-v4-1-flash-260910", prod), ["deepseek-v4-1-", "flash-260910"], "not v4-1-flash-260910 (earliest divergence from deepseek-flash)");
   const css = readFileSync("src/chat-react/chat.css", "utf8");
   const narrow = css.slice(css.indexOf("@media (max-width: 520px)"));
-  assert.match(narrow, /\.mc-hint\[data-testid="mc-engine-blocked"\] \{ display: block; \}/);
+  assert.match(narrow, /\.mc-hint\[data-testid="mc-engine-blocked"\][^{}]*\{ display: block; \}/);
 });
 
 // MUYU-365 release COMPARE (protomedia-v6/proto vs product, real Chromium 1280/375, model-picker/release/COMPARE.md).
@@ -272,4 +272,15 @@ test("V12: catalog loading / failed are their own states, never 无可用模型;
     await v.rerender({ catalog: "ready" });
     assert.match(v.trigger.textContent!, /chatReact\.noModels/, "a real empty catalogue keeps its text");
   } finally { await v.close(); }
+});
+
+// MUYU-365 close (PROD 375 close-final-1130): the send-time vision block must be visible on narrow screens like engine-blocked; unverified hints stay hidden.
+test("375: the unsupported-image send block hint is visible on narrow screens; other hints stay hidden", () => {
+  const css = readFileSync("src/chat-react/chat.css", "utf8");
+  const narrow = css.slice(css.indexOf("@media (max-width: 520px)"));
+  assert.match(narrow, /\.mc-hint \{ display: none; \}/);
+  const shown = narrow.match(/([^{}]*)\{ display: block; \}/g)!.find((r) => r.includes("mc-engine-blocked"))!;
+  assert.match(shown, /\.mc-hint\[data-testid="mc-image-hint"\]\[data-vision="unsupported"\]/);
+  assert.doesNotMatch(shown, /unverified/);
+  assert.match(readFileSync("src/chat-react/ChatApp.tsx", "utf8"), /data-testid="mc-image-hint" data-vision=\{settings\.imageGate!\.state\}/);
 });
