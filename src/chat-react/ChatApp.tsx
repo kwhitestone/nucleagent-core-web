@@ -127,6 +127,8 @@ export function useChatComposer(props: ChatProps) {
   const shown = preference.catalog.find((row) => row.id === shownId && TIERS.includes(row.id));
   const shownName = shown ? tierName(shown, t) : undefined;
   // MUYU-582: a saved tier Core disables is named and warned, never silently swapped (its turn sends none of it).
+  // shortcut: before the capability read lands an enabled off sends nothing and shows no ⚠ (off is disabled in every
+  // environment today); gate send on capability.loaded once Core enables off anywhere.
   const stale = preset.stale && capability.loaded || shown?.enabled === false;
   const profilePanel = PROFILE_UI_ENABLED && (preference.catalog.some((row) => TIERS.includes(row.id)) || preference.error) ? {
     name: shownName, stale,
