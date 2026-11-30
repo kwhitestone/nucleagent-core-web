@@ -133,6 +133,7 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
         const top = element.getBoundingClientRect().top + (parseFloat(element.style.paddingTop) || 0);
         element.style.paddingTop = `${Math.max(0, ...open.map((node) => top - node.getBoundingClientRect().top))}px`;
         const height = Math.min(900, Math.max(80, Math.ceil(element.getBoundingClientRect().height)));
+        if (open.length && height <= window.innerHeight) element.scrollIntoView({ block: "nearest" });
         const next = `${height}`;
         if (next !== last) { last = next; channel.post("layout", { mode: "inline", height }); }
       });

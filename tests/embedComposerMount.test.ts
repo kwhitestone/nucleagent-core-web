@@ -20,6 +20,7 @@ const t = (key: string) => key;
 
 before(async () => {
   const dom = new JSDOM("", { url: "https://nucleagent-core-web.dev.ndaeweb.com/" });
+  dom.window.HTMLElement.prototype.scrollIntoView = function () {};
   Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
   Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: dom.window.localStorage });
@@ -57,12 +58,14 @@ function fakeChannel() {
   const posts: Array<[string, Record<string, unknown>]> = [];
   let release: ((ok: boolean) => void) | undefined;
   let prefill: ((value: string, mode: string) => unknown) | undefined;
+  let host: ((kind: string, payload: Record<string, unknown>) => void) | undefined;
   return {
+    viewport: (height: number) => host?.("viewport", { layout: "inline", maxMenuHeight: height }),
     submissions, posts, commit: () => release?.(true), abort: () => release?.(false), prefill: (text: string) => prefill?.(text, "replace"),
     channel: {
       state: { authenticated: true, hostOrigin: "https://agentia.dev.ndaeweb.com", slot: "s1", userId: "7", awaiting: false, chips: [] },
       subscribe: () => () => {},
-      onHost: () => () => {},
+      onHost: (callback: typeof host) => { host = callback; return () => { host = undefined; }; },
       onPrefill: (callback: typeof prefill) => { prefill = callback; return () => { prefill = undefined; }; },
       post: (type: string, payload: Record<string, unknown>) => void posts.push([type, payload]),
       // Mirrors the real channel: nothing runs until the host commit arrives.
@@ -300,6 +303,11 @@ test("popover layout reserves normal flow above the trigger without covering hos
   const fake = fakeChannel();
   const proto = window.HTMLElement.prototype;
   const rect = proto.getBoundingClientRect;
+  const scroll = proto.scrollIntoView;
+  const viewportHeight = window.innerHeight;
+  const scrolls: ScrollIntoViewOptions[] = [];
+  proto.scrollIntoView = function (options) { if (this.matches('[data-embed]')) scrolls.push(options as ScrollIntoViewOptions); };
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 160 });
   let menuHeight = 382;
   // jsdom has no layout: the island is 160 tall, an open menu menuHeight tall (scrollHeight would miss it).
   proto.getBoundingClientRect = function (this: HTMLElement) {
@@ -316,6 +324,11 @@ test("popover layout reserves normal flow above the trigger without covering hos
     await settle();
     assert.equal(layouts().at(-1), "inline:422");
     assert.equal(view.container.style.paddingTop, "262px");
+    assert.equal(scrolls.length, 0, "wait for host iframe height before scrolling ancestors");
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 422 });
+    await React.act(async () => fake.viewport(640));
+    await settle();
+    assert.deepEqual(scrolls.at(-1), { block: "nearest" }, "native zoom: keep the expanded composer inside the host viewport");
     await React.act(async () => { plus.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await settle();
     assert.equal(layouts().at(-1), "inline:160");
@@ -330,7 +343,12 @@ test("popover layout reserves normal flow above the trigger without covering hos
     await settle();
     assert.equal(layouts().at(-1), "inline:160", "an outside press (transparent area) closes and reports inline");
     assert.equal(view.container.querySelector(".mc-menu:not([hidden])"), null);
-  } finally { proto.getBoundingClientRect = rect; await view.close(); }
+  } finally {
+    proto.getBoundingClientRect = rect;
+    proto.scrollIntoView = scroll;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: viewportHeight });
+    await view.close();
+  }
 });
 
 test("embed styles: bottom-anchored root, bounded scrollable menus and 160 floor; /chat CSS and copy unchanged", async () => {
