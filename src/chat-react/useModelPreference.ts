@@ -11,10 +11,12 @@ type Catalog = ProfileRow[];
 type Selection = { executionBackend: string; providerId?: number; model: string };
 const endpoint = "/api/v1/addons/conversation/model-preferences";
 
-export function useModelPreference(scope: string, backend: string, providerId: number | undefined, model: string) {
+export function useModelPreference(scope: string, backend: string, providerId: number | undefined, model: string, embedded = false) {
   const generation = useRef(0);
   const writing = useRef(false);
   const confirmed = useRef(false);
+  const choices = useRef(0);
+  const reading = useRef(false);
   const transport = useRef<AbortController | null>(null);
   const reload = useRef<() => void>(() => {});
   const key = JSON.stringify([scope, backend, providerId, model]);
@@ -29,11 +31,13 @@ export function useModelPreference(scope: string, backend: string, providerId: n
       const turn = ++generation.current;
       writing.current = false;
       confirmed.current = false;
-      setState(undefined);
-      if (!backend) return;
+      reading.current = true;
+      if (!backend) { setState(undefined); return; }
       const runtime = getPlatformRuntime(), session = runtime.getSessionVersion();
       const identity = { key, session, turn, signal: controller.signal };
-      const live = () => key === renderedKey.current && turn === generation.current && session === runtime.getSessionVersion() && !controller.signal.aborted;
+      const choice = choices.current;
+      const live = () => choice === choices.current && key === renderedKey.current && turn === generation.current && session === runtime.getSessionVersion() && !controller.signal.aborted;
+      setState(previous => previous?.key === key && previous.session === session ? { ...previous, ...identity, ready: false, error: false } : undefined);
       const initial = { executionBackend: backend, providerId, model };
       const selection = model ? Promise.resolve(initial) : runtime.http.get<{ data: Selection & { resolved: boolean } }>("/api/v1/addons/conversation/model-selection", { params: { executionBackend: backend }, signal: controller.signal }).then((response) => {
         const value = response.data.data;
@@ -49,11 +53,12 @@ export function useModelPreference(scope: string, backend: string, providerId: n
         const value = preference.data.data;
         if (!value || typeof value.profileId !== "string" || (value.effort !== "" && !EFFORT_LEVELS.includes(value.effort)) || !Array.isArray(catalog.data.data)) throw 0;
         if (live()) {
+          reading.current = false;
           confirmed.current = true;
           setState({ ...identity, selection: params, preference: value, catalog: catalog.data.data, ready: true, error: false });
         }
       }).catch(() => {
-        if (live()) setState({ ...identity, selection: initial, preference: { profileId: "", effort: "" }, catalog: [], ready: false, error: true });
+        if (live()) { reading.current = false; setState({ ...identity, selection: initial, preference: { profileId: "", effort: "" }, catalog: [], ready: false, error: true }); }
       });
     };
     reload.current = load;
@@ -65,14 +70,17 @@ export function useModelPreference(scope: string, backend: string, providerId: n
   const live = () => !!current && current.key === renderedKey.current && current.turn === generation.current && current.session === getPlatformRuntime().getSessionVersion() && !current.signal.aborted;
   const ready = () => !!current?.ready && live() && confirmed.current && !writing.current;
   // MUYU-365 p0c40 v2: a saved off/default (no longer offered) sends no tier — the model's own default.
-  const selected = current?.catalog.find((entry) => entry.enabled && TIERS.includes(entry.id) && entry.id === current.preference.profileId);
+  const profileId = current?.preference.profileId || (embedded && current?.ready && !current.preference.effort ? "quick" : "");
+  const selected = current?.catalog.find((entry) => entry.enabled && TIERS.includes(entry.id) && entry.id === profileId);
   const profile: ProfileSelection | null = selected ? { scope, profileId: selected.id, efforts: selected.efforts } : null;
   const choice = EFFORT_LEVELS.includes(current?.preference.effort as typeof EFFORT_LEVELS[number]) ? current!.preference.effort : "";
   async function save(profileId: string, effort: EffortChoice) {
-    if (!current || !ready()) return;
+    if (!current || !live() || writing.current || (!confirmed.current && !reading.current)) return;
     const runtime = getPlatformRuntime();
     const params = current.selection;
     const signal = current.signal;
+    choices.current++;
+    reading.current = false;
     writing.current = true;
     confirmed.current = false;
     setState({ ...current, ready: false, error: false, pending: { profileId, effort }, rolledBack: false });
@@ -94,6 +102,6 @@ export function useModelPreference(scope: string, backend: string, providerId: n
       if (live()) writing.current = false;
     }
   }
-  return { profile, storedProfileId: current?.preference.profileId ?? "", choice, save, selection: current?.selection, get ready() { return ready(); }, error: !!current?.error,
+  return { profile, storedProfileId: profileId, choice, save, selection: current?.selection, get ready() { return ready(); }, error: !!current?.error,
     catalog: current?.catalog ?? [], pending: current?.pending, rolledBack: !!current?.rolledBack, reload: () => reload.current() };
 }

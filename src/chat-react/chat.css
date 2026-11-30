@@ -428,11 +428,10 @@
 .mc-pill--off { color: var(--fg-tertiary); background: var(--bg-dialog-muted); cursor: not-allowed; }
 .mc-pill--off:hover:not(:disabled) { background: var(--bg-dialog-muted); color: var(--fg-tertiary); }
 .mc-model { position: relative; min-width: 0; }
-.mc-model-picker { position: static; }
 .mc-toolbar > .mc-controls { flex: none; }
 /* COMPARE M1 (protomedia-v6 #panel max-height:min(500px,100dvh - 230px), overflow:auto): bounded, so the mismatch notice
    and 切回 stay on screen with the executor fold open; the list shrinks first, then the menu scrolls. */
-.mc-model-picker > .mc-menu { width: 20rem; max-width: calc(100vw - 1rem); max-height: min(500px, calc(100dvh - 230px)); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
+.mc-model-picker > .mc-menu { left: auto; right: 0; width: 20rem; max-width: calc(100vw - 1rem); max-height: min(500px, calc(100dvh - 230px)); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
 .mc-model-picker .mc-menu-item { min-height: 32px; }
 .mc-model-picker .mc-menu-item[data-active] { background: var(--bg-hover); }
 .mc-list { overflow-y: auto; min-height: 0; }
@@ -455,9 +454,10 @@
 .mc-engine { border-top: 1px solid var(--border-subtle, rgba(0,0,0,.08)); margin-top: 4px; padding-top: 4px; font-size: 13px; }
 .mc-engine summary { padding: 6px 8px; color: var(--fg-secondary); cursor: pointer; }
 .mc-engine-note { margin: 2px 8px 6px; font-size: 11px; color: var(--fg-tertiary); }
-.mc-engine-option { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; flex-wrap: wrap; }
+.mc-engine-option { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .mc-engine-option:hover, .mc-engine-option:focus-visible { background: var(--bg-hover); outline: 0; }
-.mc-engine-option .mc-menu-provider { flex-basis: 100%; padding-left: 22px; }
+.mc-engine-option .mc-menu-provider { grid-column: 2; }
+.mc-engine-option[aria-pressed="true"] { background: var(--bg-brand-soft); }
 .mc-model-trigger[data-stale] { border-color: var(--fg-warning, #ad6800); }
 .mc-tag-warn { background: transparent; color: var(--fg-warning, #ad6800); }
 .mc-model-trigger { max-width: 220px; min-width: 0; flex: 0 1 auto; color: var(--fg-primary); font-weight: 500; }
@@ -743,6 +743,7 @@
 [data-embed="composer"] .mc-tools-panel > .mc-list-back { align-self: flex-start; }
 [data-embed="composer"] .mc-model-picker .mc-list, [data-embed="composer"] .mc-tools-panel .mc-grants { flex: 0 1 auto; min-height: 0; }
 [data-embed="composer"] .mc-model-picker .mc-engine[open], [data-embed="composer"] .mc-tools-panel .mc-workflow[open] { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+[data-embed="composer"] .mc-model-picker .mc-engine[open] { flex-shrink: 0; max-height: 180px; }
 [data-embed="composer"] .mc-add > .mc-menu { overscroll-behavior: contain; }
 [data-embed="composer"] .mc-skill-chips, [data-embed="composer"] .mc-manual-chips, [data-embed="composer"] .mc-grant-detail { max-height: 96px; }
 [data-embed="composer"] .mc-examples { max-height: 160px; }

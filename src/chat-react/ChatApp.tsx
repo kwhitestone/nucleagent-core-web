@@ -100,7 +100,7 @@ export function useChatComposer(props: ChatProps) {
   const report = useMemo(() => (error: Error) => toast.error(error.name === "ZodError" ? t("chatReact.badUpdate") : modelErrorMessage(error, t)), [t]);
   const selectedSettings = useSettings(conversationId, t, props.initialModel, props.composerOnly);
   const profileScope = `${conversationId ?? "new"}:${selectedSettings.backend}:${selectedSettings.model?.providerId}:${selectedSettings.model?.model}`;
-  const preference = useModelPreference(profileScope, selectedSettings.backend ?? "", selectedSettings.model?.providerId, selectedSettings.model?.model ?? "");
+  const preference = useModelPreference(profileScope, selectedSettings.backend ?? "", selectedSettings.model?.providerId, selectedSettings.model?.model ?? "", props.composerOnly);
   const resolved = preference.selection;
   const shownModel = selectedSettings.model ?? (!props.composerOnly && resolved?.model && resolved.providerId ? { providerId: resolved.providerId, model: resolved.model } : null);
   // MUYU-365 V5: an executor switch is judged against (and keeps) the model the pill shows, never re-resolved silently.
@@ -397,6 +397,8 @@ export type Settings = Pick<ReturnType<typeof useSettings>, "groups" | "model" |
  */
 /** `controls` is the only way to add to the Controls menu: it renders inside the ModelControls panel, never as a second entry. */
 export function Composer({ t, settings, placeholder, controls, workflow, grants, profile, queue, inFlight, preferenceReady = true, autoFocus = true, top }: { top?: ReactNode; autoFocus?: boolean; queue?: { failure: SlotFailure | null; reason: string | null; retry(): void }; inFlight?: number; preferenceReady?: boolean; t: Translate; settings: Settings; placeholder: string; controls?: ReactNode; workflow?: ReactNode; grants?: ToolGrants; profile?: ComponentProps<typeof ModelControls>["profile"] }) {
+  const submit = useRef<HTMLButtonElement>(null);
+  const composing = useRef(false);
   const [section, setSection] = useState<"home" | "files" | "drive" | "preset">("home");
   const menu = useMenu(false, section);
   const aui = useAui();
@@ -491,7 +493,13 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
             </div>
           )}
         </ComposerPrimitive.Queue>
-        <ComposerPrimitive.Input className="mc-input" rows={1} minRows={1} maxRows={8} autoFocus={autoFocus} submitMode={preferenceBlocked || (settings.media || visionBlocked) && blocked ? "none" : "enter"} placeholder={placeholder} aria-label={placeholder} />
+        <ComposerPrimitive.Input className="mc-input" rows={1} minRows={1} maxRows={8} autoFocus={autoFocus} submitMode="none" placeholder={placeholder} aria-label={placeholder}
+          onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+          onKeyDown={event => {
+            if (event.key !== "Enter" || event.shiftKey || composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            if (!event.repeat) submit.current?.click();
+          }} />
         {settings.media && <div className="mc-media-panel" role="status" data-testid="mc-media-mode" aria-busy={settings.mediaPending || undefined}>
           <span className="mc-sr-only">{settings.media.model.model}</span>
           {full && <p className="mc-hint" role="alert" data-testid="mc-inflight-full">{fill(t("chatReact.mediaInFlightHint"), { n: inFlight, m: MEDIA_KINDS[settings.media.kind].busyLimit })}</p>}
@@ -550,7 +558,7 @@ export function Composer({ t, settings, placeholder, controls, workflow, grants,
           <ModelMenu catalog={settings.catalog} onRetry={settings.retry} mode={settings.media?.kind} t={t} groups={settings.groups} value={settings.media ? choiceValue(settings.media) : settings.model ? choiceValue({ kind: "chat", model: settings.model }) : ""}
             backend={settings.backend} disabled={settings.busy || running} onPick={settings.pick} hasImage={hasImage} compatible={settings.compatible} compatibleWith={settings.compatibleWith} />
           {actions[0] !== "stop" && (
-            <ComposerPrimitive.Send className={running ? "mc-round" : "mc-send"} data-testid="mc-send" disabled={blocked} aria-label={sendLabel} aria-description={sendReason} title={sendReason ?? sendLabel}><SendMark /></ComposerPrimitive.Send>
+            <ComposerPrimitive.Send ref={submit} className={running ? "mc-round" : "mc-send"} data-testid="mc-send" disabled={blocked} aria-label={sendLabel} aria-description={sendReason} title={sendReason ?? sendLabel}><SendMark /></ComposerPrimitive.Send>
           )}
           {actions.includes("stop") && (
             <ComposerPrimitive.Cancel className="mc-send mc-send--stop" data-testid="mc-stop" aria-label={t("chatReact.stop")} title={t("chatReact.stop")}><StopMark /></ComposerPrimitive.Cancel>

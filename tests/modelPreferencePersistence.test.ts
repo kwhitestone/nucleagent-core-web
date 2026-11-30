@@ -25,6 +25,7 @@ let commitAfterAbort = false;
 let selectionGate: Promise<void> | undefined;
 let selectionValue: unknown = { executionBackend: "codex", providerId: 7, model: "gpt-6-astra", resolved: true };
 const saved = new Map<string, { profileId: string; effort: string }>();
+let embed = false;
 
 before(async () => {
   dom = new JSDOM("<div id='root'></div>");
@@ -43,7 +44,7 @@ before(async () => {
         return { data: { data: value } };
       }
       const result = { data: { data: url.endsWith("model-profiles")
-        ? [{ id: "quick", enabled: true, efforts: ["low", "medium", "high"] }]
+        ? [{ id: "quick", enabled: true, efforts: ["low", "medium", "high"], params: { reasoningEffort: "low" } }, { id: "thinking", enabled: true, params: { reasoningEffort: "high" } }]
         : saved.get(`${version}:${JSON.stringify(config.params)}`) ?? { profileId: "", effort: "" } } };
       await readGate;
       if (readFailure) throw Object.assign(new Error("read refused"), { status: readFailure });
@@ -67,6 +68,75 @@ before(async () => {
   ({ createRoot } = await import("react-dom/client"));
 });
 after(async () => { unregister?.(); await vite?.close(); dom?.window.close(); });
+
+test("embedded default: confirmed empty only, saved choices and session isolation, no automatic PUT", async () => {
+  const originalVersion = version;
+  version = 100;
+  const baselineWrites = writes;
+  function Harness() { current = hooks.useModelPreference("new:codex", "codex", 7, "gpt-6-astra", embed); return null; }
+  const container = document.getElementById("root")!;
+  const root = createRoot(container);
+  let release!: () => void;
+  embed = true;
+  readGate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await React.act(async () => root.render(React.createElement(Harness)));
+    assert.equal(current.ready, false);
+    assert.equal(current.profile, null);
+    await React.act(async () => { readGate = undefined; release(); });
+    assert.equal(current.ready, true);
+    assert.equal(current.profile?.profileId, "quick");
+    assert.equal(current.catalog.find(row => row.id === current.profile?.profileId)?.params?.reasoningEffort, "low");
+    assert.equal(writes, baselineWrites);
+    await React.act(async () => current.save("thinking", ""));
+    assert.equal(current.profile?.profileId, "thinking");
+    for (const scope of ["new:codex", "1674:codex", "new:codex"]) {
+      function Reload() { current = hooks.useModelPreference(scope, "codex", 7, "gpt-6-astra", true); return null; }
+      readGate = new Promise<void>((resolve) => { release = resolve; });
+      await React.act(async () => root.render(React.createElement(Reload)));
+      assert.equal(current.ready, false);
+      assert.equal(current.profile, null);
+      await React.act(async () => { readGate = undefined; release(); });
+      assert.equal(current.profile?.profileId, "thinking");
+    }
+    assert.equal(writes, baselineWrites + 1);
+    await React.act(async () => current.save("quick", ""));
+    await React.act(async () => current.reload());
+    assert.equal(current.profile?.profileId, "quick");
+    assert.equal(writes, baselineWrites + 2);
+    readFailure = 503;
+    await React.act(async () => current.reload());
+    assert.equal(current.ready, false); assert.equal(current.profile, null);
+    readFailure = undefined;
+    version++;
+    embed = false;
+    await React.act(async () => root.render(React.createElement(Harness)));
+    assert.equal(current.profile, null);
+    assert.equal(writes, baselineWrites + 2);
+  } finally { version = originalVersion; writes = baselineWrites; embed = false; readGate = undefined; readFailure = undefined; await React.act(async () => root.unmount()); }
+});
+
+test("P2 manual selection wins a delayed preference reload without replaying the user's save", async () => {
+  const originalVersion = version, baselineWrites = writes;
+  version = 110;
+  function Harness() { current = hooks.useModelPreference("new:codex", "codex", 7, "gpt-6-astra", true); return null; }
+  const root = createRoot(document.getElementById("root")!);
+  let release!: () => void;
+  try {
+    await React.act(async () => root.render(React.createElement(Harness)));
+    assert.equal(current.profile?.profileId, "quick");
+    readGate = new Promise<void>((resolve) => { release = resolve; });
+    await React.act(async () => current.reload());
+    assert.equal(current.ready, false);
+    readGate = undefined;
+    await React.act(async () => current.save("thinking", ""));
+    assert.equal(current.profile?.profileId, "thinking");
+    await React.act(async () => release());
+    assert.equal(current.profile?.profileId, "thinking");
+    assert.equal(current.ready, true);
+    assert.equal(writes, baselineWrites + 1);
+  } finally { release?.(); readGate = undefined; version = originalVersion; writes = baselineWrites; await React.act(async () => root.unmount()); }
+});
 
 test("default resolution is session fenced and malformed defaults never unlock preferences", async () => {
   const originalVersion = version;

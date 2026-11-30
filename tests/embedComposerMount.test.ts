@@ -56,13 +56,14 @@ function fakeChannel() {
   const submissions: Submission[] = [];
   const posts: Array<[string, Record<string, unknown>]> = [];
   let release: ((ok: boolean) => void) | undefined;
+  let prefill: ((value: string, mode: string) => unknown) | undefined;
   return {
-    submissions, posts, commit: () => release?.(true), abort: () => release?.(false),
+    submissions, posts, commit: () => release?.(true), abort: () => release?.(false), prefill: (text: string) => prefill?.(text, "replace"),
     channel: {
       state: { authenticated: true, hostOrigin: "https://agentia.dev.ndaeweb.com", slot: "s1", userId: "7", awaiting: false, chips: [] },
       subscribe: () => () => {},
       onHost: () => () => {},
-      onPrefill: () => () => {},
+      onPrefill: (callback: typeof prefill) => { prefill = callback; return () => { prefill = undefined; }; },
       post: (type: string, payload: Record<string, unknown>) => void posts.push([type, payload]),
       // Mirrors the real channel: nothing runs until the host commit arrives.
       submit: (submission: Submission) => { submissions.push(submission); return new Promise((resolve, reject) => {
@@ -111,6 +112,31 @@ test("authenticated embed renders the native composer: input ≥1, send =1, + me
     assert.notEqual(document.activeElement, view.container.querySelector("textarea"), "no autofocus in embed");
     assert.deepEqual(fake.posts.find(([type]) => type === "model")?.[1], { status: "applied", model: { providerId: 1, model: "deepseek-v4-1-flash-261017" } });
   } finally { await view.close(); }
+});
+
+for (const saved of ["", "quick", "thinking"]) test(`P2 embed effective preset ${saved || "confirmed empty"} survives draft prefill and remount without PUT`, async () => {
+  typed = { chat: [DEFAULT] };
+  response = (url) => url.endsWith("model-preferences") ? { data: { profileId: saved, effort: "" } }
+    : url.endsWith("model-profiles") ? { data: [{ id: "quick", enabled: true, params: { reasoningEffort: "low" } }, { id: "thinking", enabled: true, params: { reasoningEffort: "high" } }] }
+    : backend(url);
+  for (let mount = 0; mount < 2; mount++) {
+    const created: Array<Record<string, unknown>> = [];
+    const fake = fakeChannel();
+    const view = await mounted(fake, async payload => { created.push(payload); return { id: "fixture" }; });
+    try {
+      const label = view.container.querySelector('[data-testid="mc-profile-value"]')?.textContent;
+      assert.match(label ?? "", saved === "thinking" ? /深度思考.*高/ : /快速.*低/);
+      await React.act(async () => { fake.prefill("isolated preset fixture"); fake.prefill("isolated preset fixture"); });
+      assert.equal(view.container.querySelector("textarea")!.value, "isolated preset fixture");
+      await React.act(async () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-send"]')!.click());
+      await settle();
+      await React.act(async () => fake.commit());
+      await settle();
+      assert.equal(created.length, 1);
+      assert.equal(created[0].profileId, saved || "quick");
+      assert.deepEqual(writes, []);
+    } finally { await view.close(); }
+  }
 });
 
 test("send posts intent only; the native create runs after commit with clientRequestId; abort creates nothing", async () => {
@@ -320,9 +346,8 @@ test("V8 embed styles: bottom-anchored root, 160 floor, menus bounded by --embed
   assert.match(embed, /\[data-embed="composer"\] \.mc-tools-panel:not\(\[hidden\]\) \{ overflow: hidden; display: flex; flex-direction: column; \}/);
   assert.match(embed, /\[data-embed="composer"\] \.mc-model-picker \.mc-list, \[data-embed="composer"\] \.mc-tools-panel \.mc-grants \{ flex: 0 1 auto; min-height: 0; \}/);
   for (const rule of embed.split("\n").filter((line) => line.includes("{"))) assert.match(rule, /^\[data-embed="composer"\]/, rule);
-  // Standalone /chat rules stay byte-for-byte what they were.
   assert.match(css, /\.mc-menu \{\n  position: absolute;\n  bottom: calc\(100% \+ 8px\);/);
-  assert.match(css, /\.mc-model-picker > \.mc-menu \{ width: 20rem; max-width: calc\(100vw - 1rem\); max-height: min\(500px, calc\(100dvh - 230px\)\);/);
+  assert.match(css, /\.mc-model-picker > \.mc-menu \{[^}]*width: 20rem; max-width: calc\(100vw - 1rem\); max-height: min\(500px, calc\(100dvh - 230px\)\);/);
   assert.match(css, /\.mc-composer \{\n  position: relative;\n  max-width: var\(--mc-col\);[\s\S]{0,400}transition: border-color 0\.12s;\n\}/);
   const { ZH_STRINGS } = await import("../src/chat-react/islandStringsZh.ts");
   const { EN_STRINGS } = await import("../src/chat-react/islandStringsEn.ts");
