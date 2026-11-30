@@ -132,7 +132,7 @@ test("schema is exact: host sends no input; extra keys, wrong version, bad ids a
 test("intent from the native composer; create only after commit; result carries the receipt", async () => {
   await embedded(async (h) => {
     await handshake(h);
-    assert.deepEqual(h.last("ready")!.capabilities, { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true });
+    assert.deepEqual(h.last("ready")!.capabilities, { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true, layoutV4: true });
     const send = h.submit();
     await settle();
     assert.deepEqual(h.last("intent"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, title: "回复OK", kind: "chat",
@@ -216,9 +216,9 @@ test("unknown create outcome: never resent; reported unknown; resolve only looks
     await h.deliver("commit", commit());
     assert.equal(runs, 1);
     assert.deepEqual(h.last("failure"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "unknown", code: "PENDING" });
-    assert.ok(send.outcome() instanceof EmbedUnknownError);
+    assert.equal(send.outcome(), "pending", "UNKNOWN stays pending: never handed back to the editable draft (BOUNDARY-FROZEN §5)");
     assert.equal(embedComposerChannel()!.state.awaiting, true, "locked until resolved");
-    await assert.rejects(h.submit().promise, EmbedUnknownError, "no new send while unknown");
+    await assert.rejects(h.submit().promise, (e: Error) => e instanceof EmbedAbortError && e.message.includes("BUSY"), "no new send while unknown; that text was not sent");
     await h.deliver("commit", commit());
     await h.deliver("resolve", { requestId: RID, clientRequestId: RID, seal: false });
     assert.equal(runs, 1, "commit replay and resolve never create");
@@ -227,6 +227,8 @@ test("unknown create outcome: never resent; reported unknown; resolve only looks
     await h.deliver("resolve", { requestId: RID, clientRequestId: RID, seal: true });
     assert.deepEqual(h.last("resolved"), { version: 1, slot: "s1", requestId: RID, clientRequestId: RID, status: "created", conversationId: "1627", receipt: "r" });
     assert.equal(embedComposerChannel()!.state.awaiting, false);
+    await settle();
+    assert.deepEqual(send.outcome(), { conversationId: 1627, generationId: undefined }, "created settles the held send");
     assert.ok(lookups.length >= 3 && lookups.every((id) => id === RID), "same id throughout");
   }, {
     run: async () => { runs++; throw Object.assign(new Error("timeout"), { status: 0 }); },
@@ -332,7 +334,7 @@ const ack = (h: Harness, type: string) => h.sent.filter((m) => m.type === `nucle
 test("V11 prefill: applied once per requestId (duplicate acked, not rewritten); queued until the composer listens", async () => {
   await embedded(async (h) => {
     await handshake(h);
-    assert.deepEqual(h.last("ready")!.capabilities, { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true });
+    assert.deepEqual(h.last("ready")!.capabilities, { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true, layoutV4: true });
     const writes: string[] = [];
     await h.deliver("prefill", { requestId: RIDP, text: "第一行\n第二行", mode: "replace" });
     assert.deepEqual(ack(h, "prefill"), [], "no composer yet: queued, not acked");

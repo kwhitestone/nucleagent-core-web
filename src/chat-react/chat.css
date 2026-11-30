@@ -757,6 +757,8 @@
 [data-embed="composer"] .mc-composer > form { flex: 1; display: flex; flex-direction: column; }
 [data-embed="composer"] .mc-toolbar { margin-top: auto; }
 [data-embed="composer"] .mc-dropzone > .mc-hint { display: block; }
+/* MUYU-582 layoutV4: laid out but invisible until the host expanded the frame for it (focus stays put). */
+[data-embed="composer"] [data-embed-pending] { opacity: 0 !important; pointer-events: none !important; }
 /* V11 host context chips: read-only labels above the input. */
 [data-embed="composer"] .mc-context-chips .mc-chip { padding: 4px 10px; cursor: default; user-select: none; }
 [data-embed="composer"] .mc-context-chips .mc-chip[data-kind] { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; line-height: 22px; }

@@ -164,6 +164,22 @@ export function installEmbedHostHandshake(
   let credentialAttempt = 0;
   let disposed = false;
   let startController: AbortController | undefined;
+  let stopWatch = () => {};
+
+  // 575 HOST-CONTRACT R2: report once that this handshaked /c/<id> rendered its first user message (DOM, not a timer).
+  const watchRendered = (origin: string, id: string) => {
+    stopWatch();
+    const check = () => {
+      if (window.location.hash.replace(/^#/, "").split("?")[0] !== `/c/${id}`) return;
+      if (!document.querySelector(".atc-user-item, [data-message-role=user]")) return;
+      stopWatch();
+      reply(origin, "nucleagent:conversation-rendered", { conversationId: id });
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true });
+    stopWatch = () => { observer.disconnect(); stopWatch = () => {}; };
+    check();
+  };
 
   const reply = (origin: string, type: string, payload: Record<string, unknown>) => {
     window.parent.postMessage({ type, payload }, origin);
@@ -175,6 +191,7 @@ export function installEmbedHostHandshake(
     if (!message) return;
     if (message.kind === "init") {
       if (embedded !== message.conversationId || hostOrigin !== event.origin) {
+        stopWatch();
         startController?.abort();
         authenticated = false;
         generation++;
@@ -182,7 +199,7 @@ export function installEmbedHostHandshake(
       }
       embedded = message.conversationId;
       hostOrigin = event.origin;
-      reply(event.origin, "nucleagent:ready", { conversationId: embedded });
+      reply(event.origin, "nucleagent:ready", { conversationId: embedded, capabilities: { conversationRendered: true } });
       return;
     }
     if (message.conversationId !== embedded || event.origin !== hostOrigin) return;
@@ -225,12 +242,14 @@ export function installEmbedHostHandshake(
           status: accessToken ? "ok" : "rejected",
         });
         authenticated = Boolean(accessToken);
+        if (authenticated) watchRendered(event.origin, id);
       });
       return;
     }
 
     // 撤销必须两侧都做：只清前端的话 JWT 在有效期内仍然可用。
     const token = getAccessToken();
+    stopWatch();
     authenticated = false;
     startController?.abort();
     generation++;
@@ -243,6 +262,7 @@ export function installEmbedHostHandshake(
   window.addEventListener("message", onMessage);
   return () => {
     disposed = true;
+    stopWatch();
     startController?.abort();
     window.removeEventListener("message", onMessage);
   };

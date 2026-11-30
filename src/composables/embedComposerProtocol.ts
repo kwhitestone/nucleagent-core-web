@@ -70,7 +70,7 @@ const KEYS: Record<string, string[]> = {
   commit: ["version", "slot", "requestId", "clientRequestId", "taskId"],
   abort: ["version", "slot", "requestId", "clientRequestId", "reason"],
   resolve: ["version", "slot", "requestId", "clientRequestId", "seal"],
-  viewport: ["version", "slot", "layout", "maxMenuHeight"],
+  viewport: ["version", "slot", "layout", "maxMenuHeight", "safeArea"],
   focus: ["version", "slot"],
 };
 const V3_KEYS: Record<string, string[]> = {
@@ -79,6 +79,13 @@ const V3_KEYS: Record<string, string[]> = {
 };
 const CHIP_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 const codepoints = (value: string) => [...value].length;
+
+/** layoutV4 safe area (implementation-a/BOUNDARY-FROZEN.md §2): exactly top/bottom/left/right/seq, finite, ordered, seq ≥ 1. */
+export function validSafeArea(value: unknown): value is { top: number; bottom: number; left: number; right: number; seq: number } {
+  if (!plain(value) || Object.keys(value).sort().join() !== "bottom,left,right,seq,top") return false;
+  if (!["top", "bottom", "left", "right"].every((k) => typeof value[k] === "number" && Math.abs(value[k] as number) <= 100000)) return false;
+  return (value.bottom as number) > (value.top as number) && (value.right as number) > (value.left as number) && Number.isSafeInteger(value.seq) && (value.seq as number) >= 1;
+}
 
 /** v3 host requests are answered with a code instead of dropped, once the sender is the bound host (ids never echo text). */
 export function embedV3Message(data: unknown): { kind: string; requestId: string | null; payload: Record<string, unknown>; code: string | null } | null {
@@ -131,7 +138,8 @@ export function embedComposerMessage(data: unknown): { kind: string; payload: Re
   if (kind === "abort" && (!id(payload.reason) || !/^[A-Z_]{1,64}$/.test(payload.reason as string))) return null;
   if (kind === "resolve" && typeof payload.seal !== "boolean") return null;
   if (kind === "viewport" && (!["inline", "expanded", "fullscreen"].includes(payload.layout as string)
-    || !(Number.isInteger(payload.maxMenuHeight) && Number(payload.maxMenuHeight) >= 120 && Number(payload.maxMenuHeight) <= 900))) return null;
+    || !(Number.isInteger(payload.maxMenuHeight) && Number(payload.maxMenuHeight) >= 120 && Number(payload.maxMenuHeight) <= 900)
+    || (payload.safeArea !== undefined && !validSafeArea(payload.safeArea)))) return null;
   return { kind, payload };
 }
 
@@ -176,6 +184,16 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
   const applied = new Set<string>();
   // requestIds whose outcome is unknown: sending stays locked until resolve/commit settles them.
   const unsettled = new Set<string>();
+  // UNKNOWN sends stay unsettled (never handed back to the editable draft): created resolves them, a sealed absent hands
+  // the text back once (BOUNDARY-FROZEN.md §5).
+  const held = new Map<string, Pending>();
+  const settleHeld = (requestId: string, lookup: ClientRequestLookup | null) => {
+    const h = held.get(requestId);
+    if (!h) return;
+    held.delete(requestId);
+    if (lookup) h.resolve({ conversationId: lookup.conversationId, generationId: lookup.generationId });
+    else h.reject(new EmbedAbortError("SEALED"));
+  };
 
   const changed = () => { state.awaiting = !!pending || unsettled.size > 0; for (const listener of [...listeners]) listener(); };
   const post = (type: string, payload: Record<string, unknown>) => {
@@ -214,11 +232,13 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
     const base = { requestId, clientRequestId: lookup.clientRequestId };
     if (existing(lookup)) {
       unsettled.delete(requestId);
+      settleHeld(requestId, lookup);
       post("result", { ...base, status: "created", ...ids(lookup), ...receipt(lookup) });
       return true;
     }
     if (lookup.status === "absent") {
       unsettled.delete(requestId);
+      settleHeld(requestId, null);
       post("failure", { ...base, status: "failed", code: lookup.errorCode ?? "SEALED", ...receipt(lookup) });
       return false;
     }
@@ -260,7 +280,8 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
       const lookup = await lookupAny(requestId, record.clientRequestId);
       if (!live(gen)) return;
       if (report(requestId, lookup)) current.resolve({ conversationId: lookup.conversationId, generationId: lookup.generationId });
-      else current.reject(new EmbedUnknownError());
+      else if (lookup.status === "absent") current.reject(new EmbedAbortError("SEALED"));
+      else held.set(requestId, current);
     }
     changed();
   };
@@ -295,7 +316,12 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
     const status = existing(lookup) ? "created" : lookup.status === "pending" || lookup.status === "absent" ? lookup.status : "unknown";
     if (status === "created" || status === "absent") {
       unsettled.delete(requestId);
-      if (pending?.requestId === requestId) { pending.reject(status === "absent" ? new EmbedAbortError("SEALED") : new EmbedUnknownError()); pending = null; }
+      settleHeld(requestId, status === "created" ? lookup : null);
+      if (pending?.requestId === requestId) {
+        if (status === "absent") pending.reject(new EmbedAbortError("SEALED"));
+        else pending.resolve({ conversationId: lookup.conversationId, generationId: lookup.generationId });
+        pending = null;
+      }
     }
     post("resolved", { requestId, clientRequestId, status, ...(status === "created" ? ids(lookup) : {}), ...(status === "created" || status === "absent" ? receipt(lookup) : {}) });
     changed();
@@ -318,6 +344,7 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
     pending?.reject(new EmbedAbortError("SESSION_CHANGED"));
     pending = null;
     unsettled.clear();
+    held.clear(); // another user's text is never handed back
     queued = [];
     applied.clear();
     state.chips = [];
@@ -359,7 +386,7 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
       if (state.slot !== payload.slot || state.hostOrigin !== event.origin) reset();
       state.slot = payload.slot as string;
       state.hostOrigin = event.origin;
-      post("ready", { requestId: payload.requestId, capabilities: { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true } });
+      post("ready", { requestId: payload.requestId, capabilities: { composer: true, nativeComposer: true, idempotencyLookup: true, receipts: true, seal: true, prefill: true, contextChips: true, layoutV4: true } });
       changed();
       return;
     }
@@ -404,7 +431,8 @@ export function createEmbedComposerChannel(configured: string | undefined, deps:
     /** Sends intent and resolves once the host committed and the request was created. */
     submit(submission: Submission): Promise<Created> {
       if (!state.authenticated || !state.slot) return Promise.reject(new EmbedAbortError("NOT_CONNECTED"));
-      if (pending || unsettled.size) return Promise.reject(new EmbedUnknownError());
+      // Busy: this text was not sent, so it goes back to the draft (never queued or resent with a new id).
+      if (pending || unsettled.size) return Promise.reject(new EmbedAbortError("BUSY"));
       // One id serves both roles, so the engine's stored requestId equals the receipt rid (D12).
       const requestId = uuid();
       save(requestId, { clientRequestId: requestId, kind: submission.kind, operation: submission.operation, committed: false });

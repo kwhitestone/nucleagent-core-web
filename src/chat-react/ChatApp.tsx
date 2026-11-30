@@ -114,9 +114,8 @@ export function useChatComposer(props: ChatProps) {
   const params = profile ? preference.catalog.find((row) => row.id === profile.profileId)?.params : undefined;
   const legacy = profileRequest(profile, profileScope, "");
   const preset = presetFields(capability.view, params, legacy);
-  const turn = preset.fields as Fields;
-  const selectionNow = useRef({ legacy, params, capability });
-  selectionNow.current = { legacy, params, capability };
+  // Latest selection inputs and this turn's fields, read at send time.
+  const selectionNow = useRef({ legacy, params, capability, turn: "" as Fields, model: undefined as ModelChoice | undefined });
   const wrap = <R,>(send: (fields: Fields) => Promise<R>, fields: Fields) => sendWithSelection(send, fields, {
     t, reset: () => {},
     refetch: async () => { const now = selectionNow.current; return presetFields(await now.capability.refetch(), now.params, now.legacy).fields as Fields; },
@@ -127,19 +126,16 @@ export function useChatComposer(props: ChatProps) {
   const shown = preference.catalog.find((row) => row.id === shownId && TIERS.includes(row.id));
   const shownName = shown ? tierName(shown, t) : undefined;
   // MUYU-582: a saved tier Core disables is named and warned, never silently swapped (its turn sends none of it).
-  // shortcut: before the capability read lands an enabled off sends nothing and shows no ⚠ (off is disabled in every
-  // environment today); gate send on capability.loaded once Core enables off anywhere.
   const stale = preset.stale && capability.loaded || shown?.enabled === false;
+  // MUYU-582: a saved off goes out only with its live, enabled declaration; unread/loading/disabled blocks the send.
+  const turn = (shownId == "off" && (preset.stale || !shown?.enabled) ? Error(t("chatReact.optionUnavailable")) : preset.fields) as Fields;
   const profilePanel = PROFILE_UI_ENABLED && (preference.catalog.some((row) => TIERS.includes(row.id)) || preference.error) ? {
     name: shownName, stale,
     page: <ProfileControls t={t} rows={preference.catalog} selected={shownId} saving={!!pending} rolledBack={preference.rolledBack} error={preference.error && !pending}
       stale={stale ? shownName : undefined} staleReason={stale ? staleReason(capability.view, params) : undefined} onChange={(profileId) => { void preference.save(profileId, ""); }} onRetry={preference.reload} />,
   } : undefined;
-  const turnNow = useRef(turn);
-  turnNow.current = turn;
-  const defaultModelNow = useRef<ModelChoice | undefined>(undefined);
-  defaultModelNow.current = !selectedSettings.model && preference.ready ? settings.model ?? undefined : undefined;
-  const core = useCoreConversation(conversationId, report, () => turnNow.current as never, () => defaultModelNow.current, wrap as never);
+  selectionNow.current = { legacy, params, capability, turn, model: !selectedSettings.model && preference.ready ? settings.model ?? undefined : undefined };
+  const core = useCoreConversation(conversationId, report, () => selectionNow.current.turn as never, () => selectionNow.current.model, wrap as never);
   const grants = useToolGrants(conversationId, t, locale);
   const messageActions = useMessageActions(conversationId, !!core && isRunning(core.state), props.navigate, (fork) => props.onFork?.(fork), report);
   const attachments = useMemo(() => storageAttachmentAdapter((file, message) => toast.error(`${file.name}: ${message}`)), []);

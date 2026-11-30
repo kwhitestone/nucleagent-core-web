@@ -20,7 +20,7 @@ type Translate = (key: string) => string;
 type Obj = Record<string, unknown>;
 
 const HIDDEN: SelectionView = { state: "hidden" };
-const obj = (value: unknown): value is Obj => !!value && typeof value === "object" && !Array.isArray(value);
+export const obj = (value: unknown): value is Obj => !!value && typeof value === "object" && !Array.isArray(value);
 /** Core's Chinese reason only on a disabled item; the machine code, evidence and verification flags never reach the view. */
 const note = (on: boolean, raw: Obj) => on || typeof raw.reason !== "string" || !raw.reason ? {} : { reason: raw.reason };
 
@@ -123,6 +123,8 @@ export type Fields = Legacy | { modelSelection: ModelSelection };
  * single-slot queue never parks it; the caller's existing failure path shows its message and keeps the draft.
  */
 export async function sendWithSelection<R>(send: (fields: Fields) => Promise<R>, fields: Fields, ctl: { refetch(): Promise<Fields>; reset(): void; t: Translate }): Promise<R> {
+  // MUYU-582: a blocked off (unread/loading/disabled) arrives as an Error carrying Core's reason; it is never sent.
+  if (fields instanceof Error) throw fields;
   for (let attempt = 0; ; attempt++) {
     try { return await send(fields); } catch (error) {
       let verdict = classifySelectionError(error, attempt);

@@ -86,8 +86,11 @@ function embedded(
     },
   };
   const values = new Map<string, string>();
-  const saved = ["window", "localStorage", "fetch", "CustomEvent"].map((key) =>
+  const saved = ["window", "localStorage", "fetch", "CustomEvent", "document", "MutationObserver"].map((key) =>
     [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  // R2 watches the DOM after an ok ack; tests that do not render anything get an empty page.
+  if (!("document" in globalThis)) Object.defineProperty(globalThis, "document", { configurable: true, value: { body: {}, querySelector: () => null } });
+  if (!("MutationObserver" in globalThis)) Object.defineProperty(globalThis, "MutationObserver", { configurable: true, value: class { observe() {} disconnect() {} } });
 
   Object.defineProperty(globalThis, "CustomEvent", {
     configurable: true,
@@ -99,6 +102,7 @@ function embedded(
     configurable: true,
     value: {
       parent,
+      location: { hash: "" },
       addEventListener: (_type: string, handler: (event: unknown) => void) => { listener = handler; },
       removeEventListener: () => { listener = undefined; },
       dispatchEvent: (event: { init?: { detail?: { authenticated?: boolean } } }) => {
@@ -388,4 +392,35 @@ test("standalone visits install no host listener even with configured origins", 
     if (saved) Object.defineProperty(globalThis, "window", saved);
     else Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+// 575 HOST-CONTRACT §4 / §8 R2: ready declares conversationRendered; after credential-ack ok, the first rendered user
+// message of the handshaked /c/<id> is reported once, to the bound host only. Never on handshake alone, never for
+// another route/conversation, never before authentication, never on a timer.
+test("R2 conversation-rendered: once, after auth, only when this conversation's first user message is in the DOM", async () => {
+  const saved = ["document", "MutationObserver"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  let hasUser = false;
+  const observers: Array<() => void> = [];
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: {}, querySelector: (s: string) => (hasUser && /atc-user-item|data-message-role=user/.test(s) ? {} : null) } });
+  Object.defineProperty(globalThis, "MutationObserver", { configurable: true, value: class { constructor(cb: () => void) { observers.push(cb); } observe() {} disconnect() { observers.length = 0; } } });
+  const mutate = () => { for (const cb of [...observers]) cb(); };
+  try {
+    await embedded(async ({ deliver, sent, targets }) => {
+      (window as unknown as { location: { hash: string } }).location = { hash: "#/c/7" };
+      await deliver(init);
+      assert.deepEqual(sent[0], { type: "nucleagent:ready", payload: { conversationId: "7", capabilities: { conversationRendered: true } } });
+      hasUser = true; mutate();
+      assert.equal(sent.filter((m) => m.type === "nucleagent:conversation-rendered").length, 0, "not before credential-ack ok");
+      hasUser = false;
+      await deliver(credential);
+      assert.equal(sent.filter((m) => m.type === "nucleagent:conversation-rendered").length, 0, "handshake alone is not rendered");
+      (window as unknown as { location: { hash: string } }).location.hash = "#/c/8";
+      hasUser = true; mutate();
+      assert.equal(sent.filter((m) => m.type === "nucleagent:conversation-rendered").length, 0, "another conversation's page");
+      (window as unknown as { location: { hash: string } }).location.hash = "#/c/7";
+      mutate(); mutate();
+      assert.deepEqual(sent.filter((m) => m.type === "nucleagent:conversation-rendered"), [{ type: "nucleagent:conversation-rendered", payload: { conversationId: "7" } }], "exactly once");
+      assert.deepEqual([...new Set(targets)], [HOST]);
+    });
+  } finally { for (const [key, d] of saved) { if (d) Object.defineProperty(globalThis, key, d); else Reflect.deleteProperty(globalThis, key); } }
 });

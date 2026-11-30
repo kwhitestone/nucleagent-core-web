@@ -59,6 +59,7 @@ function fakeChannel() {
   let release: ((ok: boolean) => void) | undefined;
   let prefill: ((value: string, mode: string) => unknown) | undefined;
   let host: ((kind: string, payload: Record<string, unknown>) => void) | undefined;
+  let fail: ((error: Error) => void) | undefined;
   return {
     viewport: (height: number) => host?.("viewport", { layout: "inline", maxMenuHeight: height }),
     submissions, posts, commit: () => release?.(true), abort: () => release?.(false), prefill: (text: string) => prefill?.(text, "replace"),
@@ -70,10 +71,13 @@ function fakeChannel() {
       post: (type: string, payload: Record<string, unknown>) => void posts.push([type, payload]),
       // Mirrors the real channel: nothing runs until the host commit arrives.
       submit: (submission: Submission) => { submissions.push(submission); return new Promise((resolve, reject) => {
+        fail = reject;
         release = (ok) => ok ? submission.run("11111111-2222-4333-8444-555555555555").then(resolve, reject) : reject(new Error("aborted"));
       }); },
       revoke() {},
       onMessage() {},
+      hostSend: (payload: Record<string, unknown>) => host?.("viewport", payload),
+      fail: (error: Error) => fail?.(error),
     },
   };
 }
@@ -516,4 +520,159 @@ test("V11 scope: /chat (ChatApp) has no prefill, chips or blur hooks; embed-only
   assert.doesNotMatch(app, /onPrefill|mc-context-chips|addEventListener\("blur"/);
   const css = readFileSync("src/chat-react/chat.css", "utf8");
   assert.match(css, /\[data-embed="composer"\] \.mc-context-chips/);
+});
+
+// MUYU-582 implementation-a layoutV4 (BOUNDARY-FROZEN.md): with a v4 host the island never grows the flow, never scrolls
+// the host, reports expanded + popoverRect in inline-box coordinates, shows the menu only after the host's ack.
+test("layoutV4: no paddingTop/scrollIntoView; expanded + popoverRect 8px from ＋; shown after ack; inline on Esc and blur", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = fakeChannel();
+  const proto = window.HTMLElement.prototype;
+  const rect = proto.getBoundingClientRect;
+  const scroll = proto.scrollIntoView;
+  const scrolls: unknown[] = [];
+  proto.scrollIntoView = function () { if (this.matches("[data-embed]")) scrolls.push(1); };
+  const box = (top: number, left: number, width: number, height: number) => ({ x: left, y: top, top, left, right: left + width, bottom: top + height, width, height, toJSON() {} }) as DOMRect;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    if (this.matches("[data-embed]")) return box(0, 0, 720, 186);
+    if (this.matches(".mc-round[aria-haspopup=menu]")) return box(130, 12, 32, 32);
+    if (this.matches(".mc-menu, .mc-tools-panel")) return box(0, 0, 380, 300);
+    return box(0, 0, 0, 0);
+  };
+  const layouts = () => fake.posts.filter(([type]) => type === "layout").map(([, p]) => p);
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  const host = (payload: Record<string, unknown>) => React.act(async () => { (fake.channel as unknown as { hostSend(p: Record<string, unknown>): void }).hostSend(payload); });
+  try {
+    await host({ layout: "inline", maxMenuHeight: 300, safeArea: { top: -200, bottom: 600, left: 8, right: 712, seq: 1 } });
+    await settle();
+    const plus = view.container.querySelector<HTMLButtonElement>('button.mc-round[aria-haspopup="menu"]')!;
+    await React.act(async () => plus.click());
+    await settle();
+    const open = layouts().at(-1)!;
+    assert.equal(open.mode, "expanded");
+    assert.equal(open.height, 186, "inline height unchanged by the menu");
+    assert.deepEqual(open.popoverRect, { x: 12, y: 170, w: 380, h: 300, basis: 1 }, "below ＋ by 8px, left-aligned");
+    assert.equal(view.container.style.paddingTop, "", "never grows the document flow");
+    assert.deepEqual(scrolls, [], "never scrolls the host");
+    const menu = view.container.querySelector<HTMLElement>(".mc-add > .mc-menu")!;
+    assert.equal(menu.dataset.embedPending, "true", "hidden until the host acks");
+    await host({ layout: "expanded", maxMenuHeight: 300, safeArea: { top: -200, bottom: 600, left: 8, right: 712, seq: 1 } });
+    await settle();
+    assert.equal(menu.dataset.embedPending, undefined, "shown after ack");
+    assert.equal(menu.style.top, "170px");
+    await React.act(async () => { plus.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    assert.deepEqual(layouts().at(-1), { mode: "inline", height: 186 });
+    assert.equal(document.activeElement, plus);
+    await React.act(async () => plus.click());
+    await settle();
+    assert.equal(layouts().at(-1)!.mode, "expanded");
+    await React.act(async () => { window.dispatchEvent(new window.FocusEvent("blur")); });
+    await settle();
+    assert.deepEqual(layouts().at(-1), { mode: "inline", height: 186 }, "a host press closes it");
+    assert.ok(layouts().every((p) => p.mode !== "fullscreen"));
+  } finally { proto.getBoundingClientRect = rect; proto.scrollIntoView = scroll; await view.close(); }
+});
+
+test("layoutV4 not negotiated (no safeArea yet): v3 behaviour kept, no v4 field is ever posted", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = fakeChannel();
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  try {
+    await React.act(async () => view.container.querySelector<HTMLButtonElement>('button.mc-round[aria-haspopup="menu"]')!.click());
+    await settle();
+    for (const [type, p] of fake.posts) if (type === "layout") assert.deepEqual(Object.keys(p).sort(), ["height", "mode"]);
+  } finally { await view.close(); }
+});
+
+test("UNKNOWN keeps the composer empty and locked; only a definite abort/seal hands the full text back once", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = fakeChannel();
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  const ctl = fake.channel as unknown as { fail(e: Error): void };
+  try {
+    await type(view.container, "不要回填");
+    await React.act(async () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-send"]')!.click());
+    await settle();
+    // An older channel rejected UNKNOWN; the composer must still never put it back into the editable box.
+    await React.act(async () => ctl.fail(Object.assign(new Error("unknown"), { name: "EmbedUnknownError" })));
+    await settle();
+    assert.equal(view.container.querySelector("textarea")!.value, "", "UNKNOWN: never back in the editable box");
+    await type(view.container, "第二条");
+    await React.act(async () => view.container.querySelector<HTMLButtonElement>('[data-testid="mc-send"]')!.click());
+    await settle();
+    const { EmbedAbortError } = await vite.ssrLoadModule("/src/composables/embedComposerProtocol.ts");
+    await React.act(async () => ctl.fail(new EmbedAbortError("SEALED")));
+    await settle();
+    assert.equal(view.container.querySelector("textarea")!.value, "第二条", "definite failure: returned once");
+  } finally { await view.close(); }
+});
+
+// 575 HOST-CONTRACT §2.1/§8 R1: only an `expanded` viewport acks an opening; an inline one while waiting is not success
+// (same seq: keep waiting hidden; newer seq: re-place, new basis); a host-initiated inline while shown closes the menu
+// without moving focus into the iframe. No timeout ever shows a menu the host has not expanded for.
+test("layoutV4 R1: inline while waiting is not an ack; host-initiated inline closes without stealing focus; no timed force-show", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const fake = fakeChannel();
+  const proto = window.HTMLElement.prototype;
+  const rect = proto.getBoundingClientRect;
+  const box = (top: number, left: number, width: number, height: number) => ({ x: left, y: top, top, left, right: left + width, bottom: top + height, width, height, toJSON() {} }) as DOMRect;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    if (this.matches("[data-embed]")) return box(0, 0, 720, 186);
+    if (this.matches(".mc-round[aria-haspopup=menu]")) return box(130, 12, 32, 32);
+    if (this.matches(".mc-menu, .mc-tools-panel")) return box(0, 0, 380, 300);
+    return box(0, 0, 0, 0);
+  };
+  const layouts = () => fake.posts.filter(([type]) => type === "layout").map(([, p]) => p);
+  const view = await mounted(fake, async () => ({ id: "1" }));
+  const host = (payload: Record<string, unknown>) => React.act(async () => { (fake.channel as unknown as { hostSend(p: Record<string, unknown>): void }).hostSend(payload); });
+  const safe = (seq: number, bottom = 600) => ({ top: -200, bottom, left: 8, right: 712, seq });
+  try {
+    await host({ layout: "inline", maxMenuHeight: 300, safeArea: safe(1) });
+    await settle();
+    const plus = view.container.querySelector<HTMLButtonElement>('button.mc-round[aria-haspopup="menu"]')!;
+    await React.act(async () => plus.click());
+    await settle();
+    const menu = view.container.querySelector<HTMLElement>(".mc-add > .mc-menu")!;
+    assert.equal(layouts().at(-1)!.mode, "expanded");
+    const sent = layouts().length;
+    await host({ layout: "inline", maxMenuHeight: 300, safeArea: safe(1) });
+    await settle();
+    assert.equal(menu.dataset.embedPending, "true", "same-seq inline while waiting: still hidden, not an ack");
+    assert.equal(menu.hidden, false, "and still open (waiting)");
+    assert.equal(layouts().length, sent, "nothing resent for the same seq");
+    await host({ layout: "inline", maxMenuHeight: 300, safeArea: safe(2, 520) });
+    await settle();
+    const again = layouts().at(-1)!;
+    assert.equal(again.mode, "expanded", "newer seq: re-placed and re-requested");
+    assert.equal((again.popoverRect as Record<string, unknown>).basis, 2);
+    assert.equal(menu.dataset.embedPending, "true");
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    await settle();
+    assert.equal(menu.dataset.embedPending, "true", "no timed force-show of a menu the host may clip");
+    await host({ layout: "expanded", maxMenuHeight: 300, safeArea: safe(2, 520) });
+    await settle();
+    assert.equal(menu.dataset.embedPending, undefined, "shown on the expanded ack");
+    // F1: the host follows a geometry change while expanded (new seq): same side re-placed, new basis, menu stays visible.
+    await host({ layout: "expanded", maxMenuHeight: 300, safeArea: safe(3, 500) });
+    await settle();
+    assert.equal((layouts().at(-1)!.popoverRect as Record<string, unknown>).basis, 3);
+    assert.equal(menu.dataset.embedPending, undefined, "no flicker while the host follows");
+    await host({ layout: "expanded", maxMenuHeight: 300, safeArea: safe(3, 500) });
+    await settle();
+    // Parent-document Esc / outside press / same-seq rejection: the host collapses on its own.
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    await host({ layout: "inline", maxMenuHeight: 300, safeArea: safe(2, 520) });
+    await settle();
+    assert.equal(menu.hidden, true, "host-initiated inline closes the open menu");
+    assert.deepEqual(layouts().at(-1), { mode: "inline", height: 186 }, "and reports inline");
+    assert.equal(document.activeElement, outside, "focus is not pulled into the composer");
+    outside.remove();
+  } finally { proto.getBoundingClientRect = rect; await view.close(); }
 });

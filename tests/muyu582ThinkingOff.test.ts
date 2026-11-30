@@ -149,10 +149,10 @@ test("presetFields: off goes out only as profileId + modelSelection with the liv
   assert.deepEqual(sel.presetFields(live, QUICK.params, { profileId: "quick" }), { fields: { profileId: "quick" }, stale: false });
 });
 
-async function mount(conversationId = "9") {
+async function mount(conversationId: string | undefined = "9", create: (payload: Record<string, unknown>) => Promise<unknown> = async () => ({ id: "9" })) {
   sent = []; puts = 0; capabilityReads = []; failNext = []; profilePanel = undefined;
   function Harness() {
-    const tree = app.ChatApp({ conversationId, t, strings: zh as never, navigate: () => {}, create: async () => ({ id: "9" }) as never });
+    const tree = app.ChatApp({ conversationId: conversationId || undefined, t, strings: zh as never, navigate: () => {}, create: create as never, composerOnly: !conversationId, ...(!conversationId ? { initialModel: { providerId: 1, model: MODEL } } : {}) });
     (function find(node: unknown): void {
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) { node.forEach(find); return; }
@@ -178,8 +178,9 @@ test("saved off while Core disables it: shown checked with a visible notice, sen
     assert.equal(profilePanel?.name, "关闭思考", "the pill names the saved choice");
     assert.equal(profilePanel?.stale, true, "not silently replaced: the pill warns");
     assert.equal(profilePanel?.page.props.stale, "关闭思考", "the page says it cannot be used this turn");
-    await v.send();
-    assert.deepEqual(sent, [""], "no profileId/modelSelection/reasoningEffort pretending to be off");
+    await React.act(async () => { await assert.rejects(adapter.onNew({ content: [{ type: "text", text: "x" }], attachments: [] }), /暂未开放/); });
+    assert.equal(profilePanel?.page.props.staleReason ?? profilePanel?.page.props.rows?.find((r: { id: string }) => r.id === "off")?.reason, offReason, "Core's reason stays visible next to the pill");
+    assert.deepEqual(sent, [], "blocked with Core's reason: never sent as the default, low/minimal or omitted");
     assert.equal(puts, 0, "the saved preference is not rewritten");
   } finally { await v.close(); }
 });
@@ -248,8 +249,49 @@ test("off is not sent before the live capability is read, and an account switch 
     await React.act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     await v.rerender();
     assert.ok(capabilityReads.includes(2), "the new account's capability is read, not the old account's reused");
-    await v.send();
-    assert.deepEqual(sent, [""], "the new account's off is not closed: nothing off-like is sent");
+    await React.act(async () => { await assert.rejects(adapter.onNew({ content: [{ type: "text", text: "x" }], attachments: [] }), /暂未开放/); });
+    assert.deepEqual(sent, [], "the new account's off is unverified: blocked, nothing sent");
     assert.equal(profilePanel?.stale, true);
   } finally { session = 1; await v.close(); }
+});
+
+// MUYU-582 implementation-a: the off-ui shortcut is closed. Unknown (not read yet), loading or disabled off blocks the send
+// with a clear reason and is never replaced by the default; an embed 409 is not resent automatically (one host intent).
+test("saved enabled off before the live capability read lands: blocked with a reason, nothing sent, no default", async (context) => {
+  context.mock.method(globalThis, "fetch", async () => new Response("", { status: 404 }));
+  rows = [OFF_ENABLED, QUICK, THINKING]; capability = declaration(5); preference = { profileId: "off", effort: "" };
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const runtime = await vite.ssrLoadModule("/src/contracts/platform-runtime.ts");
+  const http = runtime.getPlatformRuntime().http;
+  const get = http.get;
+  http.get = async (url: string, options?: unknown) => { if (url.endsWith("provider/models")) await gate; return get(url, options); };
+  const v = await mount();
+  try {
+    await React.act(async () => { await assert.rejects(adapter.onNew({ content: [{ type: "text", text: "x" }], attachments: [] }), /暂未开放/); });
+    assert.deepEqual(sent, [], "not sent without its live revision, and not sent as the default");
+    release();
+    await React.act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await v.rerender();
+    await v.send();
+    assert.deepEqual(sent, [{ profileId: "off", modelSelection: { callProtocol: "responses", thinkingLevel: "off", capabilityRevision: 5 } }]);
+  } finally { http.get = get; release(); await v.close(); }
+});
+
+test("embed new chat: a 409 stale revision through the embed create is not resent (one intent); status kept for the seal", async (context) => {
+  context.mock.method(globalThis, "fetch", async () => new Response("", { status: 404 }));
+  rows = [OFF_ENABLED, QUICK, THINKING]; capability = declaration(5); preference = { profileId: "off", effort: "" };
+  const { once } = await vite.ssrLoadModule("/src/chat-react/mountComposer.tsx");
+  const creates: Array<Record<string, unknown>> = [];
+  // The embed adapter's create (mountComposer): Core's 409 passes through `once` before the shared composer sees it.
+  const seen: Array<{ status?: number }> = [];
+  const v = await mount("", (payload) => (async () => {
+    creates.push(payload);
+    throw { status: 409, body: { reason_code: "stale_capability_revision", detail: "能力已更新" } };
+  })().catch(once).catch((e) => { seen.push(e); throw e; }));
+  try {
+    await React.act(async () => { await adapter.onNew({ content: [{ type: "text", text: "x" }], attachments: [] }).catch(() => {}); });
+    assert.equal(creates.length, 1, "Core rejected before creating; the embed never resends on its own");
+    assert.deepEqual(seen.map((e) => e.status), [409], "the channel's run gets a definite 4xx: it seals and hands the text back once");
+  } finally { await v.close(); }
 });

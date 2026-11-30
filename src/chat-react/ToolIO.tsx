@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getPlatformRuntime, SESSION_CHANGE_EVENT } from "@/contracts/platform-runtime";
 import type { Translate } from "./ChatApp";
+import { obj } from "./modelSelection";
 
 // `reason` from Core is Chinese prose; the view shows the dictionary's "not captured" instead.
 // exp106: optional record fields (MUYU-342 web-field-contract, not served yet) render when present; anything else is ignored.
@@ -8,7 +9,6 @@ interface Page { available: boolean; content: string; nextOffset: number; revisi
 type Fields = Partial<Record<"input" | "output", Page>>;
 type O = Record<string, any>;
 // exp118: field=record (Core v0.1.83, MUYU-342 fix58b contract). Each block is checked on its own; anything off shape reads "no data".
-const obj = (v: unknown): v is O => !!v && typeof v == "object" && !Array.isArray(v);
 const join = (...v: unknown[]) => v.filter(x => x != null && x !== "" && typeof x != "object").join(" · ");
 function blocks(r: O, t: Translate): [string, string, unknown][] {
  const none = t("chatReact.recNone"), { source: so, transport: tr, business: bu, error: er, duration: du, settlement: st } = r;
