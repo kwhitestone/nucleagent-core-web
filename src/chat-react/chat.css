@@ -586,7 +586,7 @@
   .mc-toolbar > .mc-send, .mc-toolbar > .mc-round { grid-row: 1; grid-column: 5; }
   .mc-toolbar > .mc-spacer { display: none; }
   .mc-hint { display: none; }
-  .mc-hint[data-testid="mc-engine-blocked"] { display: block; }
+  .mc-hint[data-testid="mc-engine-blocked"], .mc-hint[data-testid="mc-image-hint"][data-vision="unsupported"] { display: block; }
   .mc-pill-text, .mc-model-exec { display: none; }
   .mc-model-trigger { max-width: min(140px, 100%); }
   .mc-menu { width: min(300px, calc(100vw - 32px)); }
