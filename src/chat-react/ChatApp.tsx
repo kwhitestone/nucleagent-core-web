@@ -8,7 +8,7 @@ import {
   AssistantRuntimeProvider, AuiIf, useAui, useAuiState, useExternalStoreRuntime, type ExternalStoreAdapter, type ThreadMessageLike,
 } from "@assistant-ui/react";
 import { useActionBarCopy } from "@assistant-ui/core/react";
-import { useMessagePartText, useSmooth } from "@assistant-ui/react";
+import { useMessagePartText } from "@assistant-ui/react";
 import { renderMarkdown } from "@/addons/conversation/task-conversation/markdown";
 import { formatReadout } from "./ttft";
 import {
@@ -621,12 +621,12 @@ const MessageAttachmentChips = ({ t }: { t: Translate }) => (
 );
 
 /**
- * Markdown body: aui's text part + smooth streaming (useMessagePartText/useSmooth), rendered by the
+ * Markdown body: aui's text part (useMessagePartText), rendered by the
  * same markdown-it + DOMPurify policy as MarkdownContent.vue (task-conversation/markdown.ts), which the
  * default Vue chunk already ships; sealed tool links open through Core (openSealedLinkOnClick).
  */
 function MarkdownText({ t }: { t: Translate }) {
-  const { text, status } = useSmooth(useMessagePartText());
+  const { text, status } = useMessagePartText();
   const assistant = useAuiState(state => state.message.role === "assistant");
   const html = useMemo(() => renderMarkdown(text, assistant), [text, assistant]);
   const root = useRef<HTMLDivElement>(null);

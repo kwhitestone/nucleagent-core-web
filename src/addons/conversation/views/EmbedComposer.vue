@@ -11,7 +11,6 @@ import { SESSION_CHANGE_EVENT } from "@/contracts/platform-runtime";
 import { configValue } from "@/runtimeConfig";
 import { useConversationStore } from "@/addons/conversation/store/conversation";
 import { createGeneration } from "@/addons/conversation/api/media";
-import { readSettlement } from "@/addons/conversation/api/settlement";
 import type { ComposerMountProps } from "@/chat-react/mountComposer";
 
 const available = EMBED_COMPOSER_RELEASED && window.parent !== window
@@ -31,7 +30,6 @@ const props = (): ComposerMountProps => ({
   locale: locale.value === "en" ? "en-US" : "zh-CN",
   create: (payload) => store.create(payload),
   createGeneration,
-  settlementReader: readSettlement,
 });
 
 const offChannel = channel?.subscribe(() => { authenticated.value = channel.state.authenticated; user = channel.state.userId ?? user; });

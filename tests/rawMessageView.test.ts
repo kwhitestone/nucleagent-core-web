@@ -97,11 +97,16 @@ test('streaming updates stay formatted and unsafe markup stays inert', { timeout
   const view = await mount(payload, true);
   try {
     assert.equal(view.toggle(), false);
+    assert.equal(view.container.querySelector('.mc-md')?.getAttribute('data-status'), 'running');
     await view.update(payload + '**streamed**', true);
     assert.ok(view.has('.mc-md strong'), 'formatted while streaming');
+    assert.equal(view.container.querySelector('.mc-md strong')?.textContent, 'streamed');
+    assert.equal(view.container.querySelector('.mc-md')?.getAttribute('data-status'), 'running');
     assert.equal(view.raw(), false);
     await view.update(payload + '**streamed** done');
     assert.ok(view.has('.mc-md strong'), 'formatted after completion');
+    assert.equal(view.container.querySelector('.mc-md')?.getAttribute('data-status'), 'complete');
+    assert.ok(view.container.querySelector('.mc-md')?.textContent?.endsWith('done\n'));
     assert.equal(view.has('script'), false);
     assert.equal(view.has('[onerror]'), false);
     assert.equal(view.toggle(), false);

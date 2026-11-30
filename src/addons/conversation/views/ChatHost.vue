@@ -31,8 +31,6 @@ const chatProps = (): MountProps => ({
 });
 
 onMounted(async () => {
-  // Fetch this language's island strings alongside the island (no extra round trip; mount reuses the module).
-  void (locale.value === "en" ? import("@/chat-react/islandStringsEn") : import("@/chat-react/islandStringsZh")).catch(() => {});
   const { mount } = await import("@/chat-react/mount");
   if (disposed || !el.value) return;
   island = mount(el.value, chatProps());

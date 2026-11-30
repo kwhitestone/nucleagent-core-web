@@ -362,7 +362,7 @@ test("layout: the shell-button mock lives only in the selfcheck; product CSS kee
   assert.match(css, /@media \(max-width: 520px\)/);
 });
 
-test("island strings: zh/en chunks have the same keys, mount picks the current language, ChatApp inlines neither", async () => {
+test("island strings preserve both languages and the default when bundled with the lazy island", async () => {
   const { ZH_STRINGS: zh } = await vite.ssrLoadModule("/src/chat-react/islandStringsZh.ts") as typeof import("../src/chat-react/islandStringsZh.ts");
   const { EN_STRINGS: en } = await vite.ssrLoadModule("/src/chat-react/islandStringsEn.ts") as typeof import("../src/chat-react/islandStringsEn.ts");
   assert.equal(zh.process, "执行过程");
@@ -370,10 +370,19 @@ test("island strings: zh/en chunks have the same keys, mount picks the current l
   assert.equal(zh.reload, "重新生成");
   assert.equal(en.reload, "Regenerate");
   assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
-  const mount = readFileSync("src/chat-react/mount.tsx", "utf8");
-  assert.match(mount, /locale === "en-US" \? import\("\.\/islandStringsEn"\)[^:]*: import\("\.\/islandStringsZh"\)/, "one chunk per language, zh default");
+  const priorDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: window.document });
+  try {
+    const mount = await vite.ssrLoadModule("/src/chat-react/mount.tsx") as typeof import("../src/chat-react/mount.tsx");
+    assert.deepEqual(await mount.loadIslandStrings("en-US"), en);
+    assert.deepEqual(await mount.loadIslandStrings("zh-CN"), zh);
+    assert.deepEqual(await mount.loadIslandStrings(undefined), zh);
+  } finally {
+    if (priorDocument) Object.defineProperty(globalThis, "document", priorDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
   assert.doesNotMatch(readFileSync("src/chat-react/ChatApp.tsx", "utf8"), /ZH_STRINGS|EN_STRINGS|stop: "停止"/, "strings are not inlined in the island");
-  assert.match(readFileSync("src/addons/conversation/views/ChatHost.vue", "utf8"), /import\("@\/chat-react\/islandStringsEn"\) : import\("@\/chat-react\/islandStringsZh"\)/, "host prefetches the strings chunk with the island");
+  assert.match(readFileSync("src/addons/conversation/views/ChatHost.vue", "utf8"), /await import\("@\/chat-react\/mount"\)/, "the default Vue route still loads the island lazily");
 });
 
 test("process timing is not repeated in the header; independent TTFT diagnostic and missing marker remain", () => {

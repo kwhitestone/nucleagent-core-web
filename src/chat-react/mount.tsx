@@ -1,13 +1,14 @@
 import { createRoot } from "react-dom/client";
 import { ChatApp, type ChatProps } from "./ChatApp";
-import type { IslandStrings } from "./islandStringsZh";
+import { ZH_STRINGS, type IslandStrings } from "./islandStringsZh";
+import { EN_STRINGS } from "./islandStringsEn";
 import { preloadChatStrategy } from "./chatStrategy";
 
 export type MountProps = Omit<ChatProps, "strings">;
 
-/** Select the current language from the shared lazy locale chunk; ChatHost.vue starts it early. */
+/** Both languages arrive with the lazy island; retain asynchronous render ordering. */
 export const loadIslandStrings = (locale: ChatProps["locale"]): Promise<IslandStrings> =>
-  locale === "en-US" ? import("./islandStringsEn").then((m) => m.EN_STRINGS) : import("./islandStringsZh").then((m) => m.ZH_STRINGS);
+  Promise.resolve(locale === "en-US" ? EN_STRINGS : ZH_STRINGS);
 
 /** Entry of the lazily loaded React chunk; ChatHost.vue owns the element and lifecycle. */
 export function mount(element: HTMLElement, props: MountProps) {
@@ -18,7 +19,6 @@ export function mount(element: HTMLElement, props: MountProps) {
   // A newer update or unmount wins over a strings load still in flight.
   const render = (next: MountProps) => {
     const n = ++latest;
-    // shortcut: if the strings chunk fails to load, island labels show their keys; add a retry if that is seen in practice.
     void loadIslandStrings(next.locale).catch(() => ({}) as IslandStrings).then((strings) => {
       if (!dead && n === latest) root.render(<ChatApp {...next} strings={strings} />);
     });

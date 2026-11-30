@@ -107,9 +107,6 @@ export default defineConfig(({ mode }) => {
       rollupOptions: { output: {
         experimentalMinChunkSize: 500,
         onlyExplicitManualChunks: true,
-        manualChunks(id) {
-          if (/\/src\/chat-react\/islandStrings(En|Zh)\.ts$/.test(id)) return "chat-strings";
-        },
       } },
     },
     server: {
