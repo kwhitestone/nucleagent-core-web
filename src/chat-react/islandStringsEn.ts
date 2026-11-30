@@ -16,7 +16,7 @@ export const EN_STRINGS: IslandStrings = {
     upstream: "Upstream",
     availabilityUnprobed: "Not probed",
     mediaNone: "No connected model yet",
-    mediaTextOnly: "This model takes a text prompt only; remove the attachment", mediaUpstream: "Upstream unavailable", mediaFrameHint: "Add the first frame with +", mediaAdvanced: "Advanced",
+    mediaTextOnly: "This model takes a text prompt only; remove the attachment", mediaUpstream: "Upstream unavailable", mediaFrameHint: "Add the first frame with +", mediaFramesHint: "Add the first and last frames with +, in that order", mediaAdvanced: "Advanced",
     visionBlocked: "This model cannot read images; pick one that can", visionBlockedHint: "cannot read images, so the image cannot be sent.", visionUnverified: "Image input not verified for this model", visionUnverifiedHint: "Image input not verified for this model ({name}); it may not read the image. ",
     visionSwitchTo: " Pick an image-capable model in the model menu: {models}.", visionNoAlternative: " No available model is verified for images yet.",
     workflow: "Audio tools", workflowChoose: "Select", workflowRun: "Run",
