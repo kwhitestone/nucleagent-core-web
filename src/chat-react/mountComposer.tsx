@@ -218,6 +218,13 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
     element.addEventListener("animationend", measure); // the pop-in animation scales the menu while it runs
     // 575 V10: a press on the host page only blurs this window; treat it as an outside press (closes open menus).
     window.addEventListener("blur", outsidePress);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.target !== document.body || document.activeElement !== document.body) return;
+      const menus = document.querySelectorAll(POPOVERS);
+      const menu = menus[0];
+      if (menus.length === 1 && element.contains(menu) && !menu.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))) event.preventDefault();
+    };
+    document.addEventListener("keydown", escape);
     const off = channel.onHost((kind, payload) => {
       if (kind === "focus") return void element.querySelector<HTMLTextAreaElement>(".mc-input")?.focus();
       element.style.setProperty("--embed-menu-max", `${payload.maxMenuHeight}px`); // the open menu resizes to the hint
@@ -237,7 +244,7 @@ function useHostLayout(element: HTMLElement, channel: EmbedComposerChannel) {
       measure();
     });
     measure();
-    return () => { window.HTMLElement.prototype.focus = focus; cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); element.removeEventListener("animationend", measure); window.removeEventListener("blur", outsidePress); off(); };
+    return () => { window.HTMLElement.prototype.focus = focus; cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); element.removeEventListener("animationend", measure); window.removeEventListener("blur", outsidePress); document.removeEventListener("keydown", escape); off(); };
   }, [element, channel]);
 }
 

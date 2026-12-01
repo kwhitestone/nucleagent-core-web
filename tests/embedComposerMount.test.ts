@@ -355,6 +355,75 @@ test("popover layout reserves normal flow above the trigger without covering hos
   }
 });
 
+test("F-ESC BODY closes through the menu handler, restores the trigger and releases layout after remount", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  for (let cycle = 0; cycle < 2; cycle++) {
+    const fake = fakeChannel();
+    const view = await mounted(fake, async () => { throw new Error("no send"); });
+    try {
+      for (const selector of ['.mc-add > button.mc-round', '[data-testid="mc-model"]']) {
+        const trigger = view.container.querySelector<HTMLButtonElement>(selector)!;
+        await React.act(async () => trigger.click());
+        await settle();
+        assert.ok(view.container.querySelector('.mc-menu:not([hidden])'));
+        (document.activeElement as HTMLElement).blur();
+        assert.equal(document.activeElement, document.body);
+        const escape = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        await React.act(async () => { document.body.dispatchEvent(escape); });
+        await settle();
+        assert.equal(!!view.container.querySelector('.mc-menu:not([hidden])'), false);
+        assert.equal(document.activeElement, trigger);
+        assert.equal(escape.defaultPrevented, true);
+        assert.equal(fake.posts.filter(([type]) => type === "layout").at(-1)?.[1].mode, "inline");
+      }
+      assert.deepEqual(writes, []);
+      assert.equal(fake.submissions.length, 0);
+    } finally { await view.close(); }
+    const escape = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.body.dispatchEvent(escape);
+    assert.equal(escape.defaultPrevented, false, "unmounted listeners cannot consume Esc");
+  }
+});
+
+test("F-ESC ignores composing, handled keys, other inputs and inactive instances; session reset remains closed", async () => {
+  typed = { chat: [DEFAULT] };
+  response = backend;
+  const first = await mounted(fakeChannel(), async () => { throw new Error("no send"); });
+  const second = await mounted(fakeChannel(), async () => { throw new Error("no send"); });
+  const input = document.createElement("input");
+  document.body.append(input);
+  try {
+    const trigger = second.container.querySelector<HTMLButtonElement>('.mc-add > button.mc-round')!;
+    await React.act(async () => trigger.click());
+    await settle();
+    (document.activeElement as HTMLElement).blur();
+    for (const options of [{ isComposing: true }, { keyCode: 229 }, { key: "Enter" }]) {
+      const event = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...options });
+      await React.act(async () => { document.body.dispatchEvent(event); });
+      assert.equal(event.defaultPrevented, false);
+      assert.ok(second.container.querySelector('.mc-menu:not([hidden])'));
+    }
+    const handled = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    handled.preventDefault();
+    await React.act(async () => { document.body.dispatchEvent(handled); });
+    assert.ok(second.container.querySelector('.mc-menu:not([hidden])'));
+    const other = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await React.act(async () => { input.dispatchEvent(other); });
+    assert.equal(other.defaultPrevented, false);
+    assert.ok(second.container.querySelector('.mc-menu:not([hidden])'));
+    await React.act(async () => { document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await settle();
+    assert.equal(!!second.container.querySelector('.mc-menu:not([hidden])'), false);
+    assert.equal(document.activeElement, trigger, "only the active instance restores focus");
+    await React.act(async () => { trigger.click(); });
+    await settle();
+    await React.act(async () => { window.dispatchEvent(new window.Event("nucleagent:session-change")); });
+    await settle();
+    assert.equal(!!second.container.querySelector('.mc-menu:not([hidden])'), false);
+  } finally { input.remove(); await second.close(); await first.close(); }
+});
+
 test("embed styles: bottom-anchored root, bounded scrollable menus and 160 floor; /chat CSS and copy unchanged", async () => {
   const view = readFileSync("src/addons/conversation/views/EmbedComposer.vue", "utf8");
   assert.match(view, /\.embed-composer \{ height: 100%; display: flex; flex-direction: column; justify-content: flex-end;/);
