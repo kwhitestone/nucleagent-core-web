@@ -98,6 +98,7 @@ const gone = { skillIds: [] as number[], toolIds: [] as number[] };
 export const offered = <T extends Partial<SessionBindings>>(saved: T) => ({ ...saved, toolIds: saved.toolIds!.filter(id => !gone.toolIds.includes(id)), skillIds: saved.skillIds!.filter(id => !gone.skillIds.includes(id)) });
 // Confirmed unavailable: not shown at all. Any other non-ready state stays listed, not pickable.
 const hidden = (tool: ToolCatalogItem) => [tool.reason, tool.status].some(state => state === "held" || state === "manual_disabled");
+const toggled = (ids: number[], id: number) => ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id];
 
 /** MUYU-365 GAP G-6: a listed non-ready tool's catalog reason (toolselect CatalogStatus) in plain words; Core's own text verbatim; 暂未开放 when absent. */
 export const toolReasonText = (reason: string | undefined, t: Translate) => {
@@ -172,11 +173,11 @@ export function useToolGrants(conversationId: string | undefined, t: Translate, 
     enabled: ids.map(id => tools.known.find(tool => tool.id === id) ?? { id, name: t("chatReact.toolGrant") }).filter(tool => !hidden(tool) && !coveredBySkills(tool, skillIds)).map(tool => ({ id: tool.id, label: label(tool) })),
     toggle: (id: number) => {
       tools.remember(id);
-      save({ toolIds: ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id] });
+      save({ toolIds: toggled(ids, id) });
     },
     toggleSkill: (id: number) => {
       const seen = skills.remember(id);
-      const nextSkills = skillIds.includes(id) ? skillIds.filter(value => value !== id) : [...skillIds, id];
+      const nextSkills = toggled(skillIds, id);
       const toolIds = conversationId ? effectiveToolIds(ids, tools.known, nextSkills).filter(tool => !seen?.linkedTools?.some(link => nextSkills.includes(id) && link.id === tool)) : ids;
       save(toolIds.length === ids.length ? { skillIds: nextSkills } : { skillIds: nextSkills, toolIds });
     },
@@ -215,7 +216,7 @@ export function PagedList({ list, editable, toggle, t, search, toolList }: {
     <div className="mc-grant-foot" role="status">
       {list.failed || list.more && list.loaded
         ? <button type="button" onClick={list.load}>{t(list.failed ? "chatReact.loadFailed" : "chatReact.loadMore")}</button>
-        : !list.loaded ? t("common.loading") : rows.length ? t("chatReact.listEnd") : t(list.search.trim() ? "chatReact.noMatch" : "chatReact.emptyList")}
+        : t(!list.loaded ? "common.loading" : rows.length ? "chatReact.listEnd" : list.search.trim() ? "chatReact.noMatch" : "chatReact.emptyList")}
     </div>
   </>;
 }
