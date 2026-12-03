@@ -435,7 +435,7 @@ test("embed styles: bottom-anchored root, bounded scrollable menus and 160 floor
   assert.match(embed, /max-height: min\(420px, calc\(var\(--embed-menu-max, 350px\) - 8px\)\)/);
   assert.match(embed, /\[data-embed="composer"\] \.mc-composer \{ min-height: 160px;/);
   assert.match(embed, /\[data-embed="composer"\] \.mc-model-picker > \.mc-menu \{ overflow: auto; \}/);
-  assert.match(embed, /\[data-embed="composer"\] \.mc-tools-panel:not\(\[hidden\]\) \{ overflow: auto; display: flex; flex-direction: column; \}/);
+  assert.match(embed, /\[data-embed="composer"\] \.mc-tools-panel:not\(\[hidden\]\) \{ overflow: hidden; display: flex; flex-direction: column; \}/, "the list scrolls inside a fixed panel, without a second outer scrollbar");
   assert.match(embed, /\[data-embed="composer"\] \.mc-model-picker \.mc-list, \[data-embed="composer"\] \.mc-tools-panel \.mc-grants \{ flex: 0 1 auto; min-height: 0; \}/);
   for (const rule of embed.split("\n").filter((line) => line.includes("{"))) assert.match(rule, /^\[data-embed="composer"\]/, rule);
   assert.match(css, /\.mc-menu \{\n  position: absolute;\n  bottom: calc\(100% \+ 8px\);/);
